@@ -270,8 +270,20 @@ impl Private {
             ),
             other => other.clone(),
         };
-        let text = kept.to_string();
-        (self.redact(&text) == text).then_some(kept)
+        (!self.holds_secret(&kept)).then_some(kept)
+    }
+
+    /// Whether `value` holds a private value: checked on the decoded JSON, key by key and
+    /// scalar by scalar, so a secret that JSON escapes (a `"` in it) is still found. A secret
+    /// that couldn't be collected (`WITHHELD`) counts as found: secrecy can't be established.
+    pub(crate) fn holds_secret(&self, value: &Value) -> bool {
+        let shows = |text: &str| self.redact(text) != text;
+        match value {
+            Value::String(text) => shows(text),
+            Value::Array(items) => items.iter().any(|item| self.holds_secret(item)),
+            Value::Object(fields) => fields.iter().any(|(key, item)| shows(key) || self.holds_secret(item)),
+            other => shows(&other.to_string()),
+        }
     }
 }
 
@@ -446,19 +458,26 @@ async fn ask(console: &mut Console, field: &FieldInfo) -> laravel::Result<Option
         }
         parse(kind, text).map(drop)
     };
-    let text = if field.sensitive {
-        console
-            .password(field.name)
-            .required(!field.optional)
-            .validate(validate)
-            .await?
-    } else {
+    // A field of another type, such as a struct, may hold a secret of its own
+    // (`credentials: Credentials` with a `SensitiveString` inside): it is entered without echo
+    // too, as a payload without a schema is.
+    let text = if field.sensitive || kind == Input::Auto {
         let label = if kind == Input::Auto {
             format!("{} (JSON or text)", field.name)
         } else {
             field.name.to_owned()
         };
-        console.ask(label).required(!field.optional).validate(validate).await?
+        console
+            .password(label)
+            .required(!field.optional)
+            .validate(validate)
+            .await?
+    } else {
+        console
+            .ask(field.name)
+            .required(!field.optional)
+            .validate(validate)
+            .await?
     };
     if text.is_empty() && field.optional {
         return Ok(None);
@@ -705,6 +724,29 @@ mod tests {
         typed.secrets.record("hunter2".to_owned());
         assert_eq!(typed.storable(&json!({ "Login": { "token": "hunter2" } })), None);
         assert_eq!(typed.storable(&json!(null)), Some(json!(null)));
+        // Codex's Phase 7 blocker: a secret that JSON escapes is found in the decoded value.
+        let mut escaped = Private::default();
+        escaped.secrets.record(r#"synthetic"secret"#.to_owned());
+        assert_eq!(
+            escaped.storable(&json!({ "Login": { "token": r#"synthetic"secret"# } })),
+            None
+        );
+        assert_eq!(escaped.storable(&json!([r#"synthetic"secret"#])), None);
+        assert_eq!(escaped.storable(&json!({ r#"synthetic"secret"#: 1 })), None, "a key");
+        let mut number = Private::default();
+        number.secrets.record("4242".to_owned());
+        assert_eq!(number.storable(&json!({ "pin": 4242 })), None, "a number");
+        assert_eq!(
+            number.storable(&json!({ "pin": 1, "ok": true })),
+            Some(json!({ "pin": 1, "ok": true }))
+        );
+        let mut incomplete = Private::default();
+        incomplete.secrets.mark_incomplete();
+        assert_eq!(
+            incomplete.storable(&json!({ "a": "b" })),
+            None,
+            "secrecy can't be established"
+        );
     }
 
     #[test]

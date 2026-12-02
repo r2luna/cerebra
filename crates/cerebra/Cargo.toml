@@ -1,14 +1,31 @@
 [package]
 name = "cerebra"
-description = "Workflows, actions and queries for Laravel Rust. A port of Brain."
+description = "Workflows, actions and queries for Laravel Rust: business logic in small, testable, observable steps"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
 publish.workspace = true
-keywords = ["laravel", "workflow", "actions"]
-categories = ["web-programming"]
+readme = "../../README.md"
+documentation = "https://docs.rs/cerebra"
+keywords = ["laravel", "workflow", "actions", "ddd", "queue"]
+categories = ["web-programming", "development-tools"]
+include = ["src/**/*.rs", "stubs/*.stub", "Cargo.toml", "LICENSE.md"]
+
+[features]
+# A database driver for building Cerebra on its own (docs.rs, `cargo publish` verification).
+# An application enables its driver on `laravel-rust`, and Cargo unifies the features, so it
+# needs none of these. Laravel Rust 0.1.4 doesn't compile with `database` and no driver
+# (docs/upstream/laravel-rust-database-feature.md, ADR 0001).
+sqlite = ["laravel-rust/database-sqlite"]
+postgres = ["laravel-rust/database-postgres"]
+mysql = ["laravel-rust/database-mysql"]
+
+[package.metadata.docs.rs]
+features = ["sqlite"]
 
 [dependencies]
 laravel-rust = { workspace = true, features = ["database"] }

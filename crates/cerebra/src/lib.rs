@@ -54,6 +54,18 @@
 
 #![warn(missing_docs)]
 
+/// Every Rust example of the README compiles, and runs unless it needs an application: it is
+/// tested as this item's documentation. `cfg(doctest)` keeps the file out of normal and
+/// packaged builds, which don't have it.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+pub struct ReadmeDoctests;
+
+/// The Rust examples of `docs/coming-from-brain.md`, tested the same way.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/coming-from-brain.md")]
+pub struct ComingFromBrainDoctests;
+
 mod config;
 mod console;
 mod durable;

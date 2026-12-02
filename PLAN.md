@@ -232,7 +232,7 @@ Application::configure()
 
 ## 5. Phases
 
-### Phase 0: Spike and verification (½–1 day) — **done, see ADR 0001**
+### Phase 0: Spike and verification (½–1 day) — **done, see [ADR 0001](docs/adr/0001-design.md)**
 - Run `laravel new spike --rust` and add a path-dependency package with a
   provider, one `#[command]`, one `#[listener]` and one `Section`. Confirm the
   discovery calls behave as the docs describe.
@@ -259,7 +259,7 @@ Application::configure()
 
   §3, §4 and the phases below were updated to match.
 
-### Phase 1: Core runtime, sync only (MVP) — **done, see ADR 0003**
+### Phase 1: Core runtime, sync only (MVP) — **done, see [ADR 0003](docs/adr/0003-core-runtime.md)**
 - `Workflow` trait, `Steps`, `Flow`, the `#[cerebra::action]` and
   `#[cerebra::workflow]` macros.
 - Sync runner inside `db::transaction`, with cancellation, `run_if` skip and
@@ -278,7 +278,7 @@ Application::configure()
   are now fixed and pinned by `tests/regressions.rs` (ADR 0003, "Review resolutions"). There
   are now 58 tests.
 
-### Phase 2: Sensitive data — **done, see ADR 0002**
+### Phase 2: Sensitive data — **done, see [ADR 0002](docs/adr/0002-sensitive.md)**
 - **Result (2026-12-01):**
   - `SensitiveString` (validatable, `Newtype`) and `Sensitive<T>`, both redacting
     `Debug`/`Display`/`Serialize`.
@@ -303,7 +303,7 @@ Application::configure()
   `f2871b4` and `314e947`. Add a test that `{:?}` of every event never
   contains the secret.
 
-### Phase 3: Queues — **done, see ADR 0004**
+### Phase 3: Queues — **done, see [ADR 0004](docs/adr/0004-queues.md)**
 - Generated jobs hold `Stored<P>` and redact the error they return to Laravel's worker
   (ADR 0002 D5, D7).
 - `#[cerebra::action(queued, queue, delay, tries, backoff)]` generates a
@@ -329,7 +329,7 @@ Application::configure()
 
     Every fixed guarantee is shown by a sabotage that makes its test fail. 32 queue tests.
 
-### Phase 4: Chained and durable workflows — **done, see ADR 0005**
+### Phase 4: Chained and durable workflows — **done, see [ADR 0005](docs/adr/0005-durable.md)**
 - `#[cerebra::workflow(durable, name = "…")]` (replaces `$chain = true`) generates a concrete
   Laravel `#[workflow]` adapter, `<Workflow>Durable { payload: Stored<P> }`, and
   `<Workflow>::start(payload)`. The generic driver `durable::drive::<W>` sits behind it.
@@ -346,7 +346,7 @@ Application::configure()
 - Tests use `workflow::fake()` / `app.workflow(..)`. One crash-and-resume test uses a real
   worker.
 
-### Phase 5: Config and provider — **done, see ADR 0006**
+### Phase 5: Config and provider — **done, see [ADR 0006](docs/adr/0006-config-provider.md)**
 - `CerebraConfig` section (`CEREBRA_ROOT`, `CEREBRA_USE_DOMAINS`, `CEREBRA_USE_SUFFIX`, the
   three suffixes, `CEREBRA_LOG_ENABLED`) and `CerebraServiceProvider`
   (`config.discover`, `app.discover`, `app.events().discover`). With no root (the default
@@ -357,7 +357,7 @@ Application::configure()
   a redirect back with errors. The old input is the payload's redacted snapshot, never a raw
   request value.
 
-### Phase 6: Console — **done, see ADR 0007**
+### Phase 6: Console — **done, see [ADR 0007](docs/adr/0007-console.md)**
 - `make:workflow`, `make:action`, `make:query` and `--test`, honoring
   `root`, `use_domains` and `use_suffix` (Rust naming: `snake_case` files and
   fns, `PascalCase` structs). Each generator also inserts the `mod` lines.
@@ -380,11 +380,95 @@ Application::configure()
   type-erased runner in the registry. Each generated action has its own payload struct.
   No separate `make:test`: `--test` covers it.
 
-### Phase 7: Docs and release
-- README written in the PHP README's voice, plus a migration guide titled
-  "Coming from Brain for PHP".
-- `cargo package --list` check, then `cargo publish` for `cerebra-macros`
-  first and `cerebra` second.
+### Phase 7: Docs and release readiness — **done** (no ADR; see [CHANGELOG.md](CHANGELOG.md))
+- `README.md` in Brain's README's voice, for the workspace and as the `cerebra` crate's readme.
+  Its Rust examples are doctests (`ReadmeDoctests`, `cfg(doctest)`).
+- [Coming from Brain](docs/coming-from-brain.md): every Brain concept and API, including the
+  deprecated `Process`/`Task`, mapped to Cerebra, and the intentional differences from the
+  ADRs. Its Rust examples are doctests too.
+- `examples/demo-app`: a Laravel Rust application with a register-user workflow (a sync
+  action, a queued action, a sensitive password), a durable workflow and a query, with its
+  tests. It is a workspace member, and CI's `demo-app` job builds it and runs its tests.
+- Packaging:
+  - complete metadata for both crates, at 0.1.0;
+  - `cargo package --list`;
+  - `cargo publish --dry-run` for `cerebra-macros`, then both together with
+    `--features cerebra/sqlite`. Both pass, and the uploads were aborted.
+  - **Nothing is published:** `publish = false` stays until the maintainer releases
+    (CONTRIBUTING.md).
+- Laravel Rust 0.1.4 doesn't build with `database` and no driver (ADR 0003, "Findings for
+  later phases"). Cerebra gained `sqlite`/`postgres`/`mysql` features and
+  `[package.metadata.docs.rs] features = ["sqlite"]`. A draft upstream issue, not filed, is in
+  `docs/upstream/laravel-rust-database-feature.md`.
+- `CHANGELOG.md` (unreleased 0.1.0), `LICENSE.md` (MIT), `CONTRIBUTING.md`.
+- CI gained `demo-app`, `docs` (`RUSTDOCFLAGS=-D warnings`) and `package` jobs.
+
+### Next steps / v2
+
+Everything deferred or recorded as a known limitation in ADRs 0001–0007, and the decisions
+still open.
+
+**Release (maintainer only)**
+
+- Check the name (GitHub, domain, trademark) and decide whether to rename the repository from
+  `brain-rust` to `cerebra` (§7.1). Replace the placeholder `repository` URL.
+- File, or drop, the upstream issue in `docs/upstream/laravel-rust-database-feature.md`. Once
+  Laravel fixes it, the `sqlite`/`postgres`/`mysql` features can go.
+- Set `publish = true`, then publish `cerebra-macros`, then `cerebra --features sqlite`.
+
+**Runtime and queues**
+
+- Expose Laravel's remaining job options on queued actions: `connection`, `retry_for`,
+  `max_errors`, debouncing, and per-dispatch overrides such as `on_connection` (ADR 0004).
+- The generated `<Name>Job` structs can clash with a user type of the same name in that
+  module (ADR 0004).
+- A queued job's `failed` hook sees the redacted error, not the original type (ADR 0004 D7).
+- Brain's event `meta` timestamps aren't ported; timestamps come from `tracing` (ADR 0003).
+- Payload reuse across workflows: accessor-trait derives (§7.4).
+- Actions as structs with `impl Action`, closer to Brain's classes (§7.2).
+
+**Durable workflows (ADR 0005)**
+
+- Flatten nested workflows into the outer run's steps (D8).
+- `workflow:retry` doesn't re-announce a second failure as `WorkflowError`.
+- A step error that held a secret loses `fatal` / `retry_after`.
+- An after-commit failure fails the run only at its end, and `workflow:retry` can't get past
+  it.
+- `run_if` runs on every replay. The planned debug assertion that the step list is stable
+  between replays (§8) isn't built.
+- `purge_when_finished` is opt-in (`start_with`), not the default (D10).
+
+**Sensitive data (ADR 0002)**
+
+- A `SensitiveString` passed as a route parameter or a query binding uses its real value.
+- Map keys inside a secret are secrets too; non-string keys are refused by storage.
+- A short secret redacts every occurrence of its value in a message.
+- `$cerebra_sensitive` is a reserved key.
+- `#[serde(skip_serializing)]` on a sensitive field of a nested struct isn't seen.
+- `u128`/`i128` beyond 64 bits rely on `serde_json`'s `arbitrary_precision`.
+
+**HTTP (ADR 0006)**
+
+- The old input of a failed form is the payload's non-sensitive fields, not the raw form.
+- An application's `dont_flash` list isn't applied to Cerebra's old input: Laravel keeps it
+  crate-private.
+
+**Console (ADR 0007)**
+
+- `cerebra:show` finds domains from module paths only, and doesn't port Brain's grouping by
+  subdirectory.
+- `cerebra:run` asks for anything but scalars and strings as JSON. It enters a payload without
+  a schema hidden, offers only payloads that implement `Deserialize`, and doesn't port Brain's
+  model search.
+- The generators refuse custom `#[path]` and inline module layouts instead of following them.
+- `cerebra:eject`, a Rust take on `brain:eject` (§7.5).
+
+**Quality (§6, §8)**
+
+- A Postgres (and MySQL) compatibility job in CI; the tests run on SQLite (ADR 0001).
+- `cargo public-api` checks, `lefthook` pre-commit hooks and a `clippy::cognitive_complexity`
+  threshold, listed in §6 but not set up.
+- The `workflow` name overlaps with Laravel Rust's durable workflows (§7.3).
 
 ---
 

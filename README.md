@@ -1,0 +1,601 @@
+# Cerebra
+
+**Cerebra** organizes the business logic of a [Laravel Rust](https://laravel.com/rust/)
+application into **workflows**, **actions** and **queries**: small, typed, testable steps that
+run in a database transaction, log what they do, keep secrets out of logs and storage, and
+can run now, in a queue worker, or as a durable workflow that survives restarts.
+
+It is the Rust port of [Brain](https://github.com/r2luna/brain), the Laravel package. If you
+know Brain, read [Coming from Brain](docs/coming-from-brain.md) first.
+
+> [!NOTE]
+> Cerebra 0.1 targets **Laravel Rust 0.1.4**, which is beta, and pins it exactly. It isn't
+> published yet.
+
+## Features
+
+- 🔄 **Workflows** run a list of actions in order, on one typed payload, inside one database
+  transaction, with lifecycle events and cancellation.
+- ⚡ **Actions** are plain `async fn`s: reusable across workflows, runnable on their own, and
+  queueable with one attribute.
+- 🔍 **Queries** are plain functions that read data, listed with everything else.
+- ⏳ **Durable workflows** record each step, so a run sleeps, retries and resumes after a
+  deploy without repeating the steps it already ran.
+- 🔒 **Sensitive data** is typed: `SensitiveString` is redacted in logs, events, debug output
+  and the errors Cerebra hands to queues and the workflow engine, and encrypted wherever
+  Cerebra stores a payload.
+- 🧭 **Console commands** generate your workflows, actions and queries, map them in a tree, and
+  run any of them interactively.
+
+## Installation
+
+Add the crate:
+
+```shell
+cargo add cerebra
+```
+
+Your application already enables a database driver on `laravel-rust`, which Cerebra uses too.
+
+Register the provider in `src/app.rs`:
+
+```rust
+use cerebra::CerebraServiceProvider;
+use laravel::foundation::ApplicationBuilder;
+
+pub fn configure() -> ApplicationBuilder {
+    laravel::Application::configure().with_providers(|providers| {
+        providers.add(CerebraServiceProvider);
+    })
+}
+
+fn main() {
+    let _ = configure();
+}
+```
+
+The provider reads Cerebra's [configuration](#configuration), registers its console commands
+and log listeners, and renders an invalid payload as a `422`.
+
+## Usage
+
+### Payloads
+
+A payload is the data a workflow's steps read and write: a struct that derives
+`cerebra::Payload`. Request input structs make good payloads, since `#[laravel::input]` adds
+deserialization and validation:
+
+```rust
+use cerebra::SensitiveString;
+use serde::Serialize;
+
+#[laravel::input]
+#[derive(Debug, Clone, Serialize, cerebra::Payload)]
+pub struct RegisterUser {
+    #[validate(required, email)]
+    pub email: String,
+    #[validate(required, min_length(8))]
+    pub password: SensitiveString,
+    pub user_id: Option<i64>,
+}
+
+fn main() {}
+```
+
+The `#[validate(..)]` rules run before the first step. A payload that fails them is rejected
+with `cerebra::Error::InvalidPayload`, a `422` that renders like Laravel's own validation
+errors.
+
+### Actions
+
+An action is an `async fn` that takes the payload, then any services it needs:
+
+```rust
+use cerebra::prelude::*;
+use laravel::container::Inject;
+use serde::Serialize;
+
+#[laravel::input]
+#[derive(Debug, Clone, Serialize, cerebra::Payload)]
+pub struct RegisterUser {
+    pub email: String,
+    pub user_id: Option<i64>,
+}
+
+/// A service of the application, resolved from its container.
+pub struct Users;
+
+impl Users {
+    pub async fn create(&self, email: &str) -> laravel::Result<i64> {
+        let _ = email;
+        Ok(1)
+    }
+}
+
+/// Creates the user and keeps its ID for the next steps.
+#[cerebra::action]
+pub async fn create_user(payload: &mut RegisterUser, users: Inject<Users>) -> laravel::Result<()> {
+    payload.user_id = Some(users.create(&payload.email).await?);
+    Ok(())
+}
+
+/// Stops the workflow when the user exists already: the next actions don't run.
+#[cerebra::action]
+pub async fn stop_if_registered(payload: &mut RegisterUser) -> Flow {
+    if payload.user_id.is_some() { Flow::Cancel } else { Flow::Continue }
+}
+
+fn main() {}
+```
+
+An action returns `()`, `Flow`, `Result<(), E>` or `Result<Flow, E>`. It reads the payload as
+`&P` or changes it through `&mut P`, and the next steps see the change. `#[cerebra::action]`
+also generates a companion module, so `create_user::run(&mut payload)` runs the action on its
+own, with validation and events.
+
+### Workflows
+
+A workflow is a struct listing its steps:
+
+```rust
+use cerebra::prelude::*;
+use serde::Serialize;
+
+#[laravel::input]
+#[derive(Debug, Clone, Serialize, cerebra::Payload)]
+pub struct RegisterUser {
+    pub email: String,
+    pub paid: bool,
+    pub user_id: Option<i64>,
+}
+
+#[cerebra::action]
+pub async fn create_user(payload: &mut RegisterUser) {
+    payload.user_id = Some(1);
+}
+
+#[cerebra::action]
+pub async fn charge_card(_payload: &mut RegisterUser) {}
+
+#[cerebra::workflow]
+pub struct RegisterUserWorkflow;
+
+impl Workflow for RegisterUserWorkflow {
+    type Payload = RegisterUser;
+
+    fn steps() -> Steps<RegisterUser> {
+        steps![create_user, charge_card.run_if(|payload| payload.paid)]
+    }
+}
+
+pub async fn register(payload: RegisterUser) -> laravel::Result<Option<i64>> {
+    let payload = RegisterUserWorkflow::run(payload).await?;
+    Ok(payload.user_id)
+}
+
+fn main() {}
+```
+
+> [!IMPORTANT]
+> Every step of a workflow runs inside **one database transaction**. An error in a step, or
+> in a `WorkflowProcessing` listener, rolls back everything the workflow wrote, and returns
+> the error to the caller.
+>
+> Work that runs **after the commit** can fail too: pushing a queued action's job, a
+> `db::after_commit` callback, or a `WorkflowProcessed` listener. Then the workflow's data
+> **stays committed**, `run` still returns an error (a `laravel::db::AfterCommitError` for
+> after-commit work), and the `WorkflowError` event has `committed: true`.
+
+- `run_if` skips a step when its predicate is false. It must be a pure function of the payload.
+- A workflow can be a step of another workflow with the same payload type, as in
+  `steps![create_user, BillingWorkflow]`. It runs in a savepoint, and its `Flow::Cancel` stops
+  only itself.
+- Each run has an ID, a UUID v7. Inside a run, `cerebra::current_run()` returns the workflow's
+  name and its run ID, and log lines carry them through a `cerebra.workflow` span.
+
+### Queries
+
+A query reads data and returns it. `#[cerebra::query]` leaves the function as it is and lists
+it in `cerebra:show`:
+
+```rust
+#[cerebra::query]
+pub async fn active_users(limit: i64) -> laravel::Result<Vec<String>> {
+    let _ = limit;
+    Ok(Vec::new())
+}
+
+fn main() {}
+```
+
+## Queues
+
+### Queued actions
+
+`queued` sends an action to the queue instead of running it in the workflow. It takes `&P`,
+since it runs later, in a worker, on its own copy of the payload:
+
+```rust
+use cerebra::prelude::*;
+use laravel::time::ToSpan;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, laravel::validation::Validate, cerebra::Payload)]
+pub struct RegisterUser {
+    pub email: String,
+}
+
+#[cerebra::action(queued, queue = "emails", delay = 10.minutes(), tries = 3, backoff = [10.seconds(), 1.minutes()])]
+pub async fn send_welcome_email(payload: &RegisterUser) -> laravel::Result<()> {
+    let _ = &payload.email;
+    Ok(())
+}
+
+pub async fn welcome_again(payload: RegisterUser) -> laravel::Result<()> {
+    // Queue it on its own; `None` when its `run_if` skipped it.
+    let _job = send_welcome_email::dispatch(payload).await?;
+    Ok(())
+}
+
+fn main() {}
+```
+
+- In a workflow, a queued action's job is pushed **after the workflow's transaction commits**,
+  and dropped if it rolls back.
+- Its queue is its own `queue`, else the workflow's `#[cerebra::workflow(queue = "..")]`, else
+  the connection's default.
+- A queued payload is stored with every sensitive value encrypted, and the error a failed job
+  leaves in `failed_jobs` is redacted.
+- `#[cerebra::workflow(queued)]` queues a whole workflow with `MyWorkflow::dispatch(payload)`.
+
+### Durable workflows
+
+`durable` makes a workflow a Laravel durable workflow: each action is a recorded step, so a
+run can sleep, retry and resume in another worker, after a deploy, without repeating the steps
+it already ran.
+
+Durable runs need Laravel's workflow setup
+([Workflows](https://laravel.com/rust/docs/workflows.md)): a migration that holds the workflow
+tables, and a queue worker on a connection that supports delayed jobs, such as `database` or
+`redis` (not `sync`):
+
+```rust
+// database/migrations/2026_01_01_000000_create_workflow_tables.rs
+laravel::workflow::tables!();
+
+fn main() {}
+```
+
+```shell
+laravel migrate
+laravel queue:work
+```
+
+A durable workflow needs a stable `name`:
+
+```rust
+use cerebra::prelude::*;
+use laravel::time::ToSpan;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, laravel::validation::Validate, cerebra::Payload)]
+pub struct Onboarding {
+    pub user_id: i64,
+    pub charged: bool,
+}
+
+/// Retried up to five times, waiting a minute between tries.
+#[cerebra::action(tries = 5, backoff = [1.minutes()], timeout = 30.seconds())]
+pub async fn charge_card(payload: &mut Onboarding) -> laravel::Result<()> {
+    // The same on every try of this step: an idempotency key for the payment gateway.
+    let key = cerebra::current_run().and_then(|run| run.step_key);
+    let _ = key;
+    payload.charged = true;
+    Ok(())
+}
+
+/// Runs three days after the previous step, without holding a worker.
+#[cerebra::action(queued, delay = 3.days())]
+pub async fn send_tips(_payload: &Onboarding) {}
+
+#[cerebra::workflow(durable, name = "users.onboard")]
+pub struct OnboardUser;
+
+impl Workflow for OnboardUser {
+    type Payload = Onboarding;
+
+    fn steps() -> Steps<Onboarding> {
+        steps![charge_card, send_tips]
+    }
+}
+
+pub async fn onboard(user_id: i64) -> laravel::Result<()> {
+    let payload = Onboarding { user_id, charged: false };
+    // One active run per user: a second start returns the existing run.
+    OnboardUser::start_with(payload, |start| start.unique(format!("onboard.{user_id}"))).await?;
+    Ok(())
+}
+
+fn main() {}
+```
+
+- Each step records the payload it leaves, encrypted, and its lifecycle events, so a resumed
+  run neither runs it nor reports it twice.
+- Each step runs in its own transaction, and is retried with Laravel's step defaults unless the
+  action sets `tries`, `backoff` and `timeout`.
+- A queued action is a step of the durable workflow, after its `delay`.
+- `start(payload)` starts a run with Laravel's defaults. `start_with` takes Laravel's start
+  options (`unique`, `on_connection`, `on_queue`, `delay`), and validates the payload the same
+  way.
+- Errors that Laravel stores with a failed step or run are redacted.
+- A step can run twice if a worker crashes between its commit and its record, so pass
+  `step_key` to the external services you call.
+
+## Sensitive data
+
+Type a secret as `SensitiveString`, or `Sensitive<T>` for any other type, and mark the field
+`#[sensitive]`:
+
+```rust
+use cerebra::{Sensitive, SensitiveString};
+use serde::Serialize;
+
+#[derive(Serialize, cerebra::Payload)]
+#[payload(no_validate)]
+pub struct Login {
+    pub email: String,
+    #[sensitive]
+    pub password: SensitiveString,
+    #[sensitive]
+    pub pin: Sensitive<u32>,
+}
+
+fn main() {
+    let login = Login {
+        email: "john@example.com".into(),
+        password: "secret123".into(),
+        pin: Sensitive::new(4242),
+    };
+
+    assert_eq!(format!("{:?}", login.password), "[redacted]");
+    assert_eq!(login.password.expose(), "secret123");
+    assert_eq!(
+        cerebra::redact("Invalid credentials: secret123", &login),
+        "Invalid credentials: [redacted]"
+    );
+}
+```
+
+- A sensitive value shows as `[redacted]` in `Debug`, `Display`, JSON, events, logs, and the
+  errors Cerebra hands to Laravel's queue and workflow engine. Read the real value with
+  `expose()`.
+- `run` returns the action's **original error** to its caller, unredacted, so your code can
+  match on it. If an error message may quote a secret, redact it before you log or render
+  it, as with `cerebra::redact` above.
+- Wherever Cerebra stores a payload (a queued job, a durable step), it wraps it in
+  `cerebra::Stored<P>`, which encrypts each sensitive value with your `APP_KEY`.
+- The sensitive keys belong to the payload type, so every workflow and action that uses the
+  payload treats them the same.
+
+## Events and logging
+
+Cerebra dispatches an event at each step of a run, as Brain does:
+
+| Event | When |
+| --- | --- |
+| `WorkflowProcessing`, `WorkflowProcessed` | A workflow starts, or finishes its steps |
+| `WorkflowError` | A workflow fails; `committed` says whether its data stayed |
+| `ActionProcessing`, `ActionProcessed` | An action starts, or finishes |
+| `ActionSkipped`, `ActionCancelled` | `run_if` skipped an action, or `Flow::Cancel` stopped the workflow before it |
+| `ActionQueued` | A queued action was handed to the queue |
+| `ActionError` | An action failed |
+
+Listen to them like any Laravel event. Their payloads are redacted snapshots:
+
+```rust
+use cerebra::events::WorkflowError;
+use laravel::event::{Event, listener};
+
+#[listener]
+pub async fn alert_on_failure(event: Event<WorkflowError>) {
+    tracing::warn!(workflow = event.workflow, error = %event.message, "a workflow failed");
+}
+
+fn main() {}
+```
+
+Set `CEREBRA_LOG_ENABLED=true` and Cerebra logs each event itself, on the `cerebra` target,
+with Brain's messages: `(id: <run id>) Workflow Event: cerebra::events::WorkflowProcessing`.
+
+## Configuration
+
+Cerebra reads these environment variables:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `CEREBRA_ROOT` | unset | A directory under `src/` for the generators, such as `logic`; unset is the flat layout, `src/workflows/`, `src/actions/`, `src/queries/` |
+| `CEREBRA_USE_DOMAINS` | `false` | Group generated files by domain: `src/<domain>/workflows/` |
+| `CEREBRA_USE_SUFFIX` | `false` | Add the type's suffix to generated names |
+| `CEREBRA_WORKFLOW_SUFFIX` | `Workflow` | The workflows' suffix |
+| `CEREBRA_ACTION_SUFFIX` | `Action` | The actions' suffix |
+| `CEREBRA_QUERY_SUFFIX` | `Query` | The queries' suffix |
+| `CEREBRA_LOG_ENABLED` | `false` | Log every lifecycle event |
+
+Change a setting in code in `src/app.rs`, after the provider has read it:
+
+```rust
+use cerebra::{CerebraConfig, CerebraServiceProvider};
+
+fn main() {
+    let _app = laravel::Application::configure()
+        .with_providers(|providers| {
+            providers.add(CerebraServiceProvider);
+        })
+        .with_config(|config, _| {
+            config.section_mut::<CerebraConfig>().log = true;
+        });
+}
+```
+
+## Console commands
+
+### Generating workflows, actions and queries
+
+```shell
+laravel make:workflow RegisterUser --test
+laravel make:action create_user
+laravel make:query active_users --model User
+```
+
+Each generator writes the file, with names in Rust's case: `src/workflows/register_user.rs`
+holds `RegisterUser`, `src/actions/create_user.rs` holds `create_user`.
+
+- **Modules:** it declares every module on the way in `src/lib.rs` and the parent `mod.rs`
+  files.
+- **Prompts:** it asks for a missing name, and for a missing domain with `CEREBRA_USE_DOMAINS`.
+- **Safety:** it never overwrites a file. If anything fails, it leaves the crate as it was.
+- **`--test`** adds a test in `tests/`.
+- **Clashing roots:** a `CEREBRA_ROOT` named like a crate the generated code imports, such as
+  `cerebra`, is written as `cerebra_app` instead, so it doesn't shadow the crate in
+  `src/lib.rs`.
+
+### Mapping your application
+
+`cerebra:show` prints every workflow, action and query, by domain:
+
+```shell
+laravel cerebra:show                 # everything
+laravel cerebra:show -v              # with each workflow's steps
+laravel cerebra:show -vv             # with each payload's fields
+laravel cerebra:show --workflows --filter=user --domain=billing
+```
+
+### Running workflows and actions
+
+`cerebra:run` asks what to run, prompts for each field of its payload (without echo for
+sensitive fields), previews the payload with secrets masked, and runs it now, queued, or as a
+durable run:
+
+```shell
+laravel cerebra:run
+laravel cerebra:run --rerun          # pick a previous run; sensitive fields are asked again
+```
+
+Runs are kept in `storage/cerebra/history.json`, without any sensitive value. Fields that
+aren't plain text or numbers, such as a struct that may hold a `SensitiveString`, are entered
+without echo too, and a payload that would still hold a secret isn't stored: its rerun asks
+for it again.
+
+## Testing your workflows
+
+Workflows are plain Rust, so test them with Laravel's test helpers:
+
+```rust
+use cerebra::events::ActionSkipped;
+use cerebra::prelude::*;
+use laravel::testing::prelude::*;
+use serde::Serialize;
+
+#[laravel::input]
+#[derive(Debug, Clone, Serialize, cerebra::Payload)]
+pub struct RegisterUser {
+    pub email: String,
+    pub paid: bool,
+}
+
+#[cerebra::action]
+pub async fn charge_card(_payload: &mut RegisterUser) {}
+
+#[cerebra::workflow]
+pub struct RegisterUserWorkflow;
+
+impl Workflow for RegisterUserWorkflow {
+    type Payload = RegisterUser;
+
+    fn steps() -> Steps<RegisterUser> {
+        steps![charge_card.run_if(|payload| payload.paid)]
+    }
+}
+
+pub fn create() -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("DB_CONNECTION", "sqlite"), ("DATABASE_URL", "sqlite::memory:")])
+        .with_providers(|providers| {
+            providers.add(cerebra::CerebraServiceProvider);
+        })
+        .create()
+}
+
+#[laravel::test(app = create)]
+async fn a_free_sign_up_skips_the_charge(_app: Application) -> laravel::Result<()> {
+    let events = laravel::event::fake();
+    RegisterUserWorkflow::run(RegisterUser { email: "john@example.com".into(), paid: false }).await?;
+    events.assert_dispatched_where::<ActionSkipped>(|event| event.action == charge_card::NAME);
+    Ok(())
+}
+
+fn main() {}
+```
+
+- `laravel::queue::fake()` asserts the jobs a queued action pushed, such as
+  `queue.assert_pushed::<send_welcome_email::Job>()`.
+- `laravel::workflow::fake()` asserts the runs a durable workflow started.
+- `app.workflow(OnboardUserDurable { payload: cerebra::Stored(payload) })` runs a durable
+  workflow step by step, with `app.travel(..)` and `run.advance()` to move it through its
+  sleeps.
+
+See [`examples/demo-app`](examples/demo-app) for an application that uses all of it, with its
+tests.
+
+## Known limitations
+
+These are recorded, with their reasons, in [`docs/adr/`](docs/adr):
+
+- **Laravel Rust 0.1.4 needs a database driver to build.** Cerebra can't be built on its own
+  with only Laravel's `database` feature; an application always has a driver. Cerebra's
+  `sqlite`, `postgres` and `mysql` features exist for building it alone
+  ([upstream](docs/upstream/laravel-rust-database-feature.md)).
+- **Sensitive values:**
+  - a `SensitiveString` passed as a route parameter or a query binding uses its real value;
+  - a short secret, such as a `Sensitive<u8>`, redacts every occurrence of it in a message;
+  - the key `$cerebra_sensitive` is reserved in stored payloads (ADR 0002).
+- **Queued actions:** `connection`, `retry_for`, `max_errors`, debouncing and per-dispatch
+  overrides aren't exposed yet (ADR 0004).
+- **Durable workflows** (ADR 0005):
+  - nested workflows run as one step and aren't flattened;
+  - a step error that held a secret loses Laravel's `fatal` / `retry_after` marking;
+  - `workflow:retry` doesn't re-announce a second failure as `WorkflowError`;
+  - `run_if` runs on every replay, so it must be pure.
+- **Old input:** an invalid browser form gets the payload's non-sensitive fields as old input,
+  not the raw form, and an application's `dont_flash` list doesn't apply to it (ADR 0006).
+- **Console** (ADR 0007):
+  - `cerebra:show` finds domains from module paths;
+  - `cerebra:run` asks for anything that isn't a scalar or a string as JSON, and only offers
+    payloads that implement `Deserialize`;
+  - the generators refuse inline and `#[path]` modules.
+
+## Coming from Brain
+
+Brain's processes, tasks, workflows and actions all map to Cerebra; some behaviour differs on
+purpose. [Coming from Brain](docs/coming-from-brain.md) lists every concept, API and
+difference.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). The design decisions are in [`docs/adr/`](docs/adr),
+and the roadmap is in [PLAN.md](PLAN.md).
+
+## Security
+
+If you discover a security vulnerability, please email Rafael Lunardelli instead of opening
+an issue.
+
+## Credits
+
+- [Rafael Lunardelli](https://github.com/r2luna), the author of Brain
+- [All contributors](https://github.com/r2luna/cerebra/contributors)
+
+## License
+
+The MIT License (MIT). See [LICENSE.md](LICENSE.md).

@@ -272,7 +272,7 @@ async fn a_failure_is_redacted_and_not_saved(app: Application) {
         .expects_confirmation("Fill optional fields?", true)
         .expects_question("nickname", "fail")
         .expects_question("rating", "")
-        .expects_question("tags (JSON or text)", "")
+        .expects_password("tags (JSON or text)", "")
         .expects_choice("newsletter", "omit".to_owned())
         .expects_confirmation("Execute?", true)
         .await;
@@ -297,7 +297,7 @@ async fn an_action_runs_with_optional_fields(app: Application) {
         .expects_confirmation("Fill optional fields?", true)
         .expects_question("nickname", "")
         .expects_question("rating", "4.5")
-        .expects_question("tags (JSON or text)", r#"["vip", "beta"]"#)
+        .expects_password("tags (JSON or text)", r#"["vip", "beta"]"#)
         .expects_choice("newsletter", "true".to_owned())
         .expects_confirmation("Execute?", true)
         .await;
@@ -590,4 +590,22 @@ async fn an_input_that_does_not_decode_is_refused_before_the_preview(app: Applic
         .assert_error_output_contains("the input isn't a");
     assert!(!result.error_output().contains(SECRET));
     assert_eq!(history(), None);
+}
+
+/// Codex's Phase 7 blocker: a secret that JSON escapes (a `"` in it) is still kept out of the
+/// history, which is checked on the decoded value, not on its escaped text.
+#[laravel::test(app = app)]
+async fn history_keeps_no_secret_that_json_escapes(app: Application) {
+    let token = r#"synthetic"secret"#;
+    let payload = serde_json::json!({ "Login": { "token": token } }).to_string();
+    let result = app
+        .command("cerebra:run")
+        .expects_choice("What do you want to run?", target(login::NAME))
+        .expects_password("Payload (JSON)", payload)
+        .expects_confirmation("Execute?", true)
+        .await;
+    result.assert_successful();
+    assert!(!result.output().contains(token), "{}", result.output());
+    let history = history().unwrap();
+    assert!(!history.contains("synthetic"), "{history}");
 }

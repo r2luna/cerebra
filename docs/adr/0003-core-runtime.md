@@ -321,7 +321,9 @@ behaviours of llvm-cov shaped the code:
   Apps always enable a driver and tests use `database-sqlite`, so nothing breaks today. But
   `cargo publish` verification and docs.rs build the crate alone. **Phase 7** needs a
   workaround (for example a docs.rs feature list), or an upstream fix. This should probably
-  be reported to Laravel; that's the maintainer's call.
+  be reported to Laravel; that's the maintainer's call. **Resolved in Phase 7:** Cerebra's
+  `sqlite`/`postgres`/`mysql` features and `[package.metadata.docs.rs] features = ["sqlite"]`;
+  a draft upstream issue is in `docs/upstream/laravel-rust-database-feature.md`.
 - **Deferred to Phase 3 (queues):** Brain's queued actions, `#[OnQueue]`, `runIn`, the
   workflow queue fallback, and the retry/middleware tests.
 - **Deferred to Phase 4 (durable):** `$chain`.

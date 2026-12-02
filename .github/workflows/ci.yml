@@ -61,11 +61,50 @@ jobs:
       # tested in the other cerebra-macros modules (ADR 0003).
       - run: >-
           cargo llvm-cov nextest --workspace --lcov --output-path lcov.info --fail-under-lines 100
-          --ignore-filename-regex 'cerebra-macros/src/lib\.rs'
+          --ignore-filename-regex 'cerebra-macros/src/lib\.rs|examples/'
       - uses: actions/upload-artifact@v4
         with:
           name: lcov
           path: lcov.info
+
+  # End to end: the demo application builds, and its tests run Cerebra as an application
+  # uses it (examples/demo-app).
+  demo-app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p cerebra-demo-app --bins
+      - run: cargo test -p cerebra-demo-app
+
+  docs:
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: Swatinem/rust-cache@v2
+      # As docs.rs builds it: `[package.metadata.docs.rs]` enables the `sqlite` feature.
+      - run: cargo doc --no-deps -p cerebra-macros -p cerebra --features cerebra/sqlite
+
+  # The packages build on their own, as `cargo publish` verifies them. Nothing is published:
+  # `publish = false` until the maintainer releases (CONTRIBUTING.md).
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: Swatinem/rust-cache@v2
+      - name: Package lists include the license
+        run: |
+          for crate in cerebra-macros cerebra; do
+            cargo package --list -p "$crate" --allow-dirty | tee "/tmp/$crate.list"
+            grep -qx LICENSE.md "/tmp/$crate.list"
+            cmp LICENSE.md "crates/$crate/LICENSE.md"
+          done
+      - run: cargo check -p cerebra --features sqlite
 
   typos:
     runs-on: ubuntu-latest

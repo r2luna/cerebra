@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "cerebra"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "cerebra-macros",
@@ -402,8 +402,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "cerebra-macros"
+name = "cerebra-demo-app"
 version = "0.0.0"
+dependencies = [
+ "cerebra",
+ "laravel-rust",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cerebra-macros"
+version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1885,6 +1895,7 @@ dependencies = [
  "sqlx-core",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
  "tracing",
  "ulid",

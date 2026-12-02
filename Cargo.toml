@@ -1,19 +1,23 @@
 [workspace]
 resolver = "3"
-members = ["crates/cerebra", "crates/cerebra-macros"]
+members = ["crates/cerebra", "crates/cerebra-macros", "examples/demo-app"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
+# A placeholder: the repository isn't public yet.
 repository = "https://github.com/r2luna/cerebra"
+homepage = "https://github.com/r2luna/cerebra"
+authors = ["Rafael Lunardelli"]
+# Nothing is published until the maintainer releases it: flip this to `true` then (CONTRIBUTING.md).
 publish = false
 
 [workspace.dependencies]
 # Laravel Rust is 0.x beta: pin the exact version (PLAN.md §1, ADR 0001).
 laravel-rust = { version = "=0.1.4", default-features = false }
-cerebra-macros = { path = "crates/cerebra-macros", version = "=0.0.0" }
+cerebra-macros = { path = "crates/cerebra-macros", version = "=0.1.0" }
 inventory = "0.3"
 proc-macro2 = "1"
 quote = "1"

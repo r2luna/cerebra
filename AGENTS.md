@@ -23,7 +23,12 @@ It's a port of the *model*, not a line-by-line translation.
 Cargo.toml                 workspace (pins laravel-rust = "=0.1.4")
 crates/cerebra/            runtime crate users depend on (provider, config, runner, console)
 crates/cerebra-macros/     proc macros, re-exported as #[cerebra::action|workflow|query]
+crates/cerebra/stubs/      the generators' templates (make:workflow|action|query)
+examples/demo-app/         a Laravel Rust app using Cerebra end to end (workspace member, CI e2e)
 docs/adr/                  architecture decision records
+docs/coming-from-brain.md  the PHP → Rust migration guide
+docs/upstream/             drafts of issues for Laravel Rust (not filed)
+README.md                  the workspace's and the `cerebra` crate's readme
 .reference/brain/          read-only PHP Brain snapshot (git-ignored, never edit or commit)
 spike/                     throwaway Phase 0 spike (git-ignored)
 ```
@@ -37,7 +42,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace --all-targets   # or: cargo test --workspace
 cargo test --workspace --doc
-cargo llvm-cov nextest --workspace --fail-under-lines 100 --ignore-filename-regex 'cerebra-macros/src/lib\.rs'
+cargo llvm-cov nextest --workspace --fail-under-lines 100 --ignore-filename-regex 'cerebra-macros/src/lib\.rs|examples/'
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p cerebra-macros -p cerebra --features cerebra/sqlite
 typos
 ```
 
@@ -105,6 +111,13 @@ The Rust toolchain version comes from `mise.toml`. Tests use in-memory SQLite
   (ADR 0001, Q4 and Q5).
 
 ## Docs
+
+- The Rust examples of `README.md` and `docs/coming-from-brain.md` are doctests
+  (`ReadmeDoctests`, `ComingFromBrainDoctests` in `crates/cerebra/src/lib.rs`). Keep them
+  compiling, and keep them free of hidden `#` lines: GitHub and crates.io show those.
+- `cerebra` alone needs a driver feature to build (`--features sqlite`), since Laravel Rust
+  0.1.4 doesn't build with only `database` (`docs/upstream/laravel-rust-database-feature.md`).
+- Nothing is published: the workspace keeps `publish = false` (CONTRIBUTING.md, "Releasing").
 
 Read the real docs instead of guessing. The version-matched Markdown guides ship inside the
 crate: `$(ls -d ~/.cargo/registry/src/*/laravel-rust-0.1.4)/docs/`. They're also online at

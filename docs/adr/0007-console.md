@@ -207,7 +207,10 @@ The map comes from the registry, not from scanning files.
      (ADR 0002 D2);
    - integers and floats → validated text;
    - string types → text;
-   - anything else → `name (JSON or text)`: JSON when it parses, otherwise a string;
+   - anything else → `name (JSON or text)`, **without echo**: JSON when it parses, otherwise
+     a string. A field of another type, such as a struct or an enum, can hold a
+     `SensitiveString` of its own that its name doesn't mark sensitive (Phase 7 review
+     major);
    - **a payload without a schema** (an enum, a tuple struct, a unit struct, a `flatten`ed
      field, `()`) → the whole payload as JSON, **without echo**, with a default of `null`
      (review blocker). Its secrets can't be told apart from the rest of it, so the whole input
@@ -244,7 +247,10 @@ The map comes from the registry, not from scanning files.
    - **sensitive values are never written.** Sensitive fields are removed from the stored
      payload, and their names are kept;
    - if what is left still contains a private value, for example a secret with no schema or
-     one copied into another field, the payload isn't stored at all (`withheld`);
+     one copied into another field, the payload isn't stored at all (`withheld`). The check
+     runs on the decoded JSON, key by key and scalar by scalar, not on its text, where JSON
+     escapes a secret holding a `"` or a `\` (Phase 7 review blocker). Secrets that couldn't
+     be collected withhold the payload too;
    - `--rerun` asks again for the sensitive fields (hidden), or for the whole payload when it
      was withheld. It then previews, confirms, runs and records like a new run.
    - **A rerun finds its target by kind and path** (review major). A recorded action never
@@ -361,3 +367,13 @@ verdict fix-first). Its repros (`.reference/codex/phase6-repro/`) are ported to
 | **Minor** Manifest names read by line | **Fixed** (D2): `Cargo.toml` is parsed with the `toml` crate, and errors are reported before writing. Tests: `the_library_name_comes_from_the_manifest`, `an_invalid_manifest_is_reported_first`. |
 | **Minor** An optional `bool` can't be left out | **Fixed** (D4): it is a three-way choice. Test: `an_action_runs_with_optional_fields`. |
 | **Maintainer** The default root shadows the `cerebra` crate | **Changed** (D2, ADR 0006 D1): the flat layout is the default, a root is opt-in, and a root named like an imported crate is renamed `<name>_app`, with a warning. |
+
+### Phase 7 review
+
+Codex's review of the staged Phase 7 (`.reference/codex/review-phase7.md`) found two gaps
+in `cerebra:run`. Its repro is ported to `tests/run.rs`.
+
+| Finding | Resolution |
+| --- | --- |
+| **Blocker** A secret that JSON escapes is written to the history | **Fixed** (D4): the history check walks the decoded JSON instead of matching its escaped text. Tests: `history_keeps_no_secret_that_json_escapes`, `run::tests` (keys, arrays, numbers, incomplete secrets). |
+| **Major** A `SensitiveString` nested in a named field of another type is echoed | **Fixed** (D4): every `JSON or text` field is entered without echo. Test: `an_action_runs_with_optional_fields`. |
