@@ -1,4 +1,4 @@
-error: unknown `#[cerebra::action]` option: expected `run_if` or `queued` or `queue` or `connection` or `delay` or `tries` or `backoff` or `timeout` or `retry_for` or `max_errors` or `debounce_for` or `debounce_id` or `max_wait` or `name`
+error: unknown `#[cerebra::action]` option: expected `run_if` or `queued` or `queue` or `connection` or `delay` or `tries` or `backoff` or `timeout` or `retry_for` or `max_errors` or `debounce_for` or `debounce_id` or `max_wait` or `failed` or `name` or `payloads`
  --> tests/ui/queued_unknown_option.rs:5:27
   |
 5 | #[cerebra::action(queued, max_exceptions = 3)]

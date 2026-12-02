@@ -108,7 +108,9 @@ fn main() {}
 | `Brain\Task` (deprecated) | `#[cerebra::action]` | Not ported as a separate name |
 | The payload object (`$this->email`) | a struct deriving `cerebra::Payload` | Typed fields replace `__get` / `__set` |
 | `@property-read` / `@property` docblocks | the payload struct's fields | The compiler checks them |
-| A nested workflow in `$actions` | a workflow in `steps![..]` | Same payload type |
+| A nested workflow in `$actions` | a workflow in `steps![..]` | Same payload type; in a durable workflow its actions are steps of their own (ADR 0010) |
+| An action used by workflows with different payloads (`@property-read` on shared keys) | `#[cerebra::action(payloads = [A, B])]` on an action written against a trait, implemented with `#[payload(get = Trait)]` | ADR 0010 |
+| `public function failed(Throwable $e)` on a queued action | `#[cerebra::action(queued, failed = hook)]`, `async fn hook(payload: &P, failure: &cerebra::JobFailure)` | The failure is redacted and typed |
 | `$chain = true` | `#[cerebra::workflow(durable, name = "..")]` | A Laravel durable workflow (ADR 0005) |
 | `ShouldQueue` on an action | `#[cerebra::action(queued)]` | ADR 0004 |
 | `#[OnQueue('emails')]` | `queue = "emails"`, on the action or the workflow | |

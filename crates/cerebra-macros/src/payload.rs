@@ -60,6 +60,7 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
     }
 
     let schema = crate::schema::fields(&input, &keys)?;
+    let accessors = accessors(&input)?;
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     let existing = where_clause.map(|clause| &clause.predicates);
     let declared: Vec<&syn::WherePredicate> = existing.into_iter().flatten().collect();
@@ -107,6 +108,8 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
             }
         }
 
+        #accessors
+
         // The explicit collection contract a payload nesting this one calls (ADR 0009 D5).
         impl #impl_generics ::cerebra::__private::Collect for #ident #type_generics
         where
@@ -132,6 +135,98 @@ fn nested(value: &TokenStream) -> TokenStream {
         use ::cerebra::__private::{NestedPayload as _, NotNested as _};
         (&::cerebra::__private::Nested(#value)).collect_nested(&mut __cerebra_secrets);
     }}
+}
+
+/// An enum's fields belong to its variants: there is no field to return for every value, so
+/// `get` and `get_mut` on one are an error (review m3).
+fn no_variant_accessors(data: &Data) -> syn::Result<()> {
+    let Data::Enum(data) = data else { return Ok(()) };
+    for field in data.variants.iter().flat_map(|variant| variant.fields.iter()) {
+        let options = crate::schema::field_options(&field.attrs)?;
+        if !options.get.is_empty() || !options.get_mut.is_empty() {
+            return Err(syn::Error::new_spanned(
+                field,
+                "`get` and `get_mut` are for struct fields: an enum's fields exist only in their variant",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The accessor traits a struct's fields implement, `#[payload(get = Trait)]` and
+/// `#[payload(get_mut = Trait)]`: one `impl Trait` per trait, with `fn <field>(&self) -> &T` and
+/// `fn <field>_mut(&mut self) -> &mut T`, so an action written against the trait serves every
+/// payload that implements it (ADR 0010 D4).
+fn accessors(input: &DeriveInput) -> syn::Result<TokenStream> {
+    let ident = &input.ident;
+    let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
+    let mut traits: Vec<(syn::Path, Vec<TokenStream>)> = Vec::new();
+    let mut add = |path: &syn::Path, method: TokenStream| {
+        let key = quote!(#path).to_string();
+        match traits
+            .iter_mut()
+            .find(|(existing, _)| quote!(#existing).to_string() == key)
+        {
+            Some((_, methods)) => methods.push(method),
+            None => traits.push((path.clone(), vec![method])),
+        }
+    };
+    let fields: Vec<&Field> = match &input.data {
+        Data::Struct(data) => data.fields.iter().collect(),
+        other => {
+            no_variant_accessors(other)?;
+            Vec::new()
+        }
+    };
+    for field in fields {
+        let options = crate::schema::field_options(&field.attrs)?;
+        if options.get.is_empty() && options.get_mut.is_empty() {
+            continue;
+        }
+        let Some(name) = &field.ident else {
+            return Err(syn::Error::new_spanned(
+                field,
+                "`get` and `get_mut` name their method after the field: give the field a name",
+            ));
+        };
+        let ty = &field.ty;
+        // A getter is named exactly like its field, raw identifiers included (`fn r#type`); a
+        // mutable one adds `_mut` to the bare name, which is never a keyword (review m3).
+        let plain = name.to_string();
+        let plain = plain.trim_start_matches("r#");
+        for path in &options.get {
+            let method = name;
+            add(
+                path,
+                quote! {
+                    fn #method(&self) -> &#ty {
+                        &self.#name
+                    }
+                },
+            );
+        }
+        for path in &options.get_mut {
+            let method = format_ident!("{plain}_mut");
+            add(
+                path,
+                quote! {
+                    fn #method(&mut self) -> &mut #ty {
+                        &mut self.#name
+                    }
+                },
+            );
+        }
+    }
+    Ok(traits
+        .into_iter()
+        .map(|(path, methods)| {
+            quote! {
+                impl #impl_generics #path for #ident #type_generics #where_clause {
+                    #(#methods)*
+                }
+            }
+        })
+        .collect())
 }
 
 /// Whether the struct has `#[payload(no_validate)]`, the only `#[payload]` option.
@@ -295,6 +390,69 @@ mod tests {
             ),
             "{output}"
         );
+    }
+
+    #[test]
+    fn fields_implement_accessor_traits() {
+        let output = expanded(quote!(
+            struct Checkout<T> {
+                #[payload(get = HasCard, get_mut = HasCard)]
+                card: SensitiveString,
+                #[payload(get_mut = cards::Charged)]
+                r#ref: Option<T>,
+            }
+        ));
+        assert!(
+            output.contains("impl < T > HasCard for Checkout < T > { fn card (& self) -> & SensitiveString { & self . card } fn card_mut (& mut self) -> & mut SensitiveString { & mut self . card } }"),
+            "{output}"
+        );
+        assert!(
+            output.contains("impl < T > cards :: Charged for Checkout < T > { fn ref_mut (& mut self) -> & mut Option < T > { & mut self . r#ref } }"),
+            "{output}"
+        );
+        let output = expanded(quote!(
+            struct Typed {
+                #[payload(get = HasKind, get_mut = HasKind)]
+                r#type: String,
+            }
+        ));
+        assert!(
+            output.contains(
+                "fn r#type (& self) -> & String { & self . r#type } fn type_mut (& mut self) -> & mut String"
+            ),
+            "{output}"
+        );
+        let error = expand(quote!(
+            enum Choice {
+                Card(#[payload(get = HasCard)] SensitiveString),
+            }
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("are for struct fields"), "{error}");
+        let error = expand(quote!(
+            enum Choice {
+                Card(#[payload(other = HasCard)] SensitiveString),
+            }
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("`get = Trait`"), "{error}");
+        let error = expand(quote!(
+            struct Pair(#[payload(get = HasCard)] SensitiveString);
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("give the field a name"), "{error}");
+        let error = expand(quote!(
+            struct Odd {
+                #[payload(other = HasCard)]
+                card: String,
+            }
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("`get = Trait`"), "{error}");
     }
 
     #[test]

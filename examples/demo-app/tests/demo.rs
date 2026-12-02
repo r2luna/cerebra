@@ -14,6 +14,7 @@ fn sign_up(email: &str) -> RegisterUserPayload {
         email: email.into(),
         password: PASSWORD.into(),
         user_id: None,
+        progress: None,
     }
 }
 
@@ -29,6 +30,7 @@ async fn registering_creates_the_user_and_welcomes_them(_app: Application) -> la
     let payload = RegisterUser::run(sign_up("taylor@laravel.com")).await?;
     let user = find_user("taylor@laravel.com").await?.expect("created");
     assert_eq!(payload.user_id, Some(user.id));
+    assert_eq!(payload.progress.as_deref(), Some("tracked"), "the shared action");
     assert!(laravel::hash::check(PASSWORD, &user.password).await, "hashed");
     assert_eq!(welcome_emails().await?, ["taylor@laravel.com"]);
     Ok(())
@@ -63,12 +65,19 @@ async fn onboarding_is_a_durable_workflow(app: Application) -> laravel::Result<(
             payload: Stored(OnboardUserPayload {
                 user_id: 7,
                 onboarded: false,
+                progress: None,
             }),
         })
         .await;
     run.assert_completed();
     let output = run.info().expect("the run").output::<Stored<OnboardUserPayload>>()?;
-    assert!(output.expect("an output").0.onboarded);
+    let output = output.expect("an output").0;
+    assert!(output.onboarded);
+    assert_eq!(
+        output.progress.as_deref(),
+        Some("tracked"),
+        "the shared action, as a step"
+    );
     let rows = laravel::db::query!("SELECT step_key FROM onboardings").select().await?;
     assert_eq!(rows.len(), 1);
     let key = rows[0].try_get::<String>("step_key")?;
@@ -95,8 +104,11 @@ async fn cerebra_show_maps_the_application(app: Application) {
     for expected in [
         "FLOW  RegisterUser",
         "1. A create_user",
-        "2. A send_welcome_email",
+        "2. A track_progress",
+        "3. A send_welcome_email",
         "FLOW  OnboardUser",
+        "ACTN  track_progress<RegisterUserPayload>",
+        "ACTN  track_progress<OnboardUserPayload>",
         "QERY  find_user",
     ] {
         assert!(output.contains(expected), "{expected}: {output}");

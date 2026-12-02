@@ -104,6 +104,7 @@ fn sign_up(email: &str) -> RegisterUserPayload {
         email: email.into(),
         password: "correct horse battery".into(),
         user_id: None,
+        progress: None,
     }
 }
 

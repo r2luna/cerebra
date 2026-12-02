@@ -115,6 +115,8 @@ pub(crate) fn group_of(module: &str, kind: ItemKind, name: &str) -> Option<Strin
     let segments: Vec<&str> = module.split("::").collect();
     let index = kind_index(&segments, kind)?;
     let mut rest = &segments[index + 1..];
+    // An action that serves several payloads is listed as `name<Payload>` (ADR 0010 D4).
+    let name = name.split('<').next().unwrap_or(name);
     let file = super::make::snake(name);
     if rest.last().is_some_and(|last| *last == file) {
         rest = &rest[..rest.len() - 1];
@@ -654,6 +656,11 @@ mod tests {
             group_of("app::elsewhere::x", ItemKind::Action, "x"),
             None,
             "outside the layout"
+        );
+        assert_eq!(
+            group_of("app::actions::charge", ItemKind::Action, "charge<Checkout>"),
+            None,
+            "one entry per payload, in the action's own file"
         );
         // Review minor: `CEREBRA_ROOT=actions` above a query's `queries` directory.
         assert_eq!(

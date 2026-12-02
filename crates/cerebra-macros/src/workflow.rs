@@ -86,6 +86,10 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
                     ::cerebra::StepKind::Workflow,
                     ::cerebra::__private::nested::<Self>,
                 )
+                .__flatten(
+                    <Self as ::cerebra::Workflow>::steps,
+                    <Self as ::cerebra::__private::Named>::QUEUE,
+                )
             }
         }
 
@@ -174,8 +178,8 @@ fn dispatchable(
 
         #[::laravel::queue::job(#(#job_options),*)]
         impl #job {
-            async fn handle(self) -> ::laravel::Result<()> {
-                ::cerebra::__private::run_dispatched::<#ident>(self.payload.0).await
+            async fn handle(self, attempt: &::laravel::queue::Attempt) -> ::laravel::Result<()> {
+                ::cerebra::__private::run_dispatched::<#ident>(self.payload.0, attempt).await
             }
         }
 

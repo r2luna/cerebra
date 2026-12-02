@@ -6,6 +6,34 @@ All notable changes to Cerebra are recorded here. The format follows
 
 ## [Unreleased]
 
+### v2, batch 3: durable runs and payloads (ADR 0010)
+
+#### Added
+
+- **One action for several payload types**: `#[cerebra::action(payloads = [Checkout, Renewal])]`
+  on an action written against a trait (`&mut impl HasCard`), expanded once per payload, with
+  a `Payloads` trait in the companion module and one job per payload (`<action>::CheckoutJob`).
+- **Accessor traits from payload fields**: `#[payload(get = Trait)]` and
+  `#[payload(get_mut = Trait)]` implement `fn <field>(&self)` and `fn <field>_mut(&mut self)`.
+- **`cerebra::fatal` and `cerebra::retry_after`**: like Laravel's, but they survive the
+  redaction of an error that quotes a secret. `cerebra::fatal` also fails a queued job at once.
+- **`cerebra::JobFailure`**: the typed, redacted error a failed job hands Laravel, and a
+  `failed = hook` option on queued actions that receives it.
+
+#### Changed
+
+- **Nested workflows in a durable run are flattened**: each nested action is a step of its own,
+  `<nested>/<action>`, recorded, retried and keyed on its own; runs started before keep their
+  one-step layout, decided from the step list they recorded, even if the workflow changed since.
+  A nested workflow's **queued actions are now durable steps**, as the run's own queued actions
+  are: their `queue`, `connection` and `failed` hook don't apply in a durable run, and a
+  failure fails the run instead of leaving a `failed_jobs` row.
+- **`workflow:retry` gets past a failed after-commit follow-up**: it acknowledges the lost work
+  (recorded by the new `cerebra:follow-ups` step) and completes the run.
+- Laravel's own `workflow::fatal` stays fatal when Cerebra redacts the error.
+- A queued action's job takes `&Attempt` in its `handle`, and a dispatched workflow's job hands
+  Laravel a `JobFailure`.
+
 ### v2, batch 2: console and sensitive data (ADR 0009)
 
 #### Added

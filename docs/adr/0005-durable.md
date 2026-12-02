@@ -340,11 +340,13 @@ When a step fails for good (`StepFailed`), the driver emits `WorkflowError` in a
 - ~~**`workflow:retry` after a failure doesn't announce a second failure.**~~ Fixed by
   [ADR 0008](0008-v2-runtime.md) D4: the step, renamed `cerebra:failure`, is recorded as a failed step, which
   `workflow:retry` deletes.
-- **A redacted step error loses `fatal` / `retry_after`** (D9).
+- ~~**A redacted step error loses `fatal` / `retry_after`** (D9).~~ Kept by
+  [ADR 0010](0010-v2-durable-payloads.md) D2, but for Laravel's own `retry_after`.
 - **An after-commit failure fails the run only at its end** (D4). Its committed data stays.
-  `workflow:retry` replays to the same recorded follow-up and fails again: the follow-up work
-  itself must be redone by hand, as after a plain run's `AfterCommitError`.
-- **Nested workflows aren't flattened** (D8).
+  The follow-up work must be redone by hand, as after a plain run's `AfterCommitError`; since
+  [ADR 0010](0010-v2-durable-payloads.md) D3, `workflow:retry` then acknowledges it and the run
+  completes.
+- ~~**Nested workflows aren't flattened** (D8).~~ Flattened by [ADR 0010](0010-v2-durable-payloads.md) D1.
 - **`run_if` runs on every replay.** It must stay pure and cheap (ADR 0001 Q5). The step
   list itself is checked on replay since [ADR 0008](0008-v2-runtime.md) D3.
 

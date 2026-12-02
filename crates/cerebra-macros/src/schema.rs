@@ -191,18 +191,41 @@ pub(crate) fn fields(input: &DeriveInput, sensitive: &[String]) -> syn::Result<T
 /// The model of `#[payload(model = path::Model)]` on a field: the field holds that model's key,
 /// which `cerebra:run` picks by searching (ADR 0009 D3).
 fn model(attributes: &[Attribute]) -> syn::Result<Option<syn::Path>> {
-    let mut found = None;
+    Ok(field_options(attributes)?.model)
+}
+
+/// A field's `#[payload(..)]` options.
+#[derive(Default)]
+pub(crate) struct FieldOptions {
+    /// `model = User`: the field holds that model's key (ADR 0009 D3).
+    pub(crate) model: Option<syn::Path>,
+    /// `get = Trait`: the derive implements the trait's `fn <field>(&self) -> &T` (ADR 0010 D4).
+    pub(crate) get: Vec<syn::Path>,
+    /// `get_mut = Trait`: the derive implements the trait's `fn <field>_mut(&mut self) -> &mut T`.
+    pub(crate) get_mut: Vec<syn::Path>,
+}
+
+/// Read a field's `#[payload(model = .., get = .., get_mut = ..)]`.
+pub(crate) fn field_options(attributes: &[Attribute]) -> syn::Result<FieldOptions> {
+    let mut found = FieldOptions::default();
     for attribute in attributes
         .iter()
         .filter(|attribute| attribute.path().is_ident("payload"))
     {
         attribute.parse_nested_meta(|meta| {
+            let path = || meta.value()?.parse::<syn::Path>();
             if meta.path.is_ident("model") {
-                found = Some(meta.value()?.parse::<syn::Path>()?);
-                Ok(())
+                found.model = Some(path()?);
+            } else if meta.path.is_ident("get") {
+                found.get.push(path()?);
+            } else if meta.path.is_ident("get_mut") {
+                found.get_mut.push(path()?);
             } else {
-                Err(meta.error("unknown `#[payload]` field option: expected `model = Model`"))
+                return Err(meta.error(
+                    "unknown `#[payload]` field option: expected `model = Model`, `get = Trait` or `get_mut = Trait`",
+                ));
             }
+            Ok(())
         })?;
     }
     Ok(found)

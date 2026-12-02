@@ -72,6 +72,7 @@ mod dispatch;
 mod durable;
 mod error;
 pub mod events;
+mod failure;
 mod flow;
 pub mod listeners;
 mod payload;
@@ -90,6 +91,7 @@ pub use cerebra_macros::{Payload, action, query, workflow};
 pub use config::CerebraConfig;
 pub use dispatch::DispatchOptions;
 pub use error::Error;
+pub use failure::{JobFailure, fatal, retry_after};
 pub use flow::{Flow, IntoFlow};
 pub use laravel::queue::JobId;
 pub use payload::Payload;
@@ -233,9 +235,32 @@ pub mod __private {
         action: &'static str,
         payload: &P,
         origin: Option<crate::CurrentRun>,
+        attempt: &laravel::queue::Attempt,
         work: F,
     ) -> laravel::Result<()> {
-        crate::runner::run_queued(action, payload, origin, work).await
+        crate::runner::run_queued(action, payload, origin, attempt, work).await
+    }
+
+    /// Run a queued action's `failed` hook with the job's typed failure; the hook's own error
+    /// is redacted with the payload's secrets, since Laravel reports it (ADR 0010 D5).
+    ///
+    /// # Errors
+    ///
+    /// The hook's error, redacted.
+    pub async fn failed_hook<P, F, Fut, R>(payload: &P, error: &laravel::Error, hook: F) -> laravel::Result<()>
+    where
+        P: crate::Payload,
+        F: FnOnce(crate::JobFailure) -> Fut,
+        Fut: Future<Output = R>,
+        R: crate::IntoFlow,
+    {
+        let secrets = payload.__secrets();
+        let failure = crate::JobFailure::of(error, &secrets);
+        hook(failure)
+            .await
+            .into_flow()
+            .map(drop)
+            .map_err(|error| crate::runner::redacted(&error, &secrets))
     }
 
     /// Validate and queue a whole workflow.
@@ -252,7 +277,7 @@ pub mod __private {
         crate::runner::dispatch_workflow::<W, F, Sent>(payload, send).await
     }
 
-    pub use crate::durable::{ANNOUNCED, FAILED, FAILED_V1, FINISHED, STARTED};
+    pub use crate::durable::{ANNOUNCED, FAILED, FAILED_V1, FINISHED, FOLLOW_UPS, STARTED};
     pub use crate::runnable::{Decodable, NotDecodable, Probe, Sender};
 
     /// The runner of workflow `W`, for `cerebra:run`.
@@ -309,7 +334,10 @@ pub mod __private {
     /// # Errors
     ///
     /// The run's error, redacted.
-    pub async fn run_dispatched<W: crate::Workflow>(payload: W::Payload) -> laravel::Result<()> {
-        crate::runner::run_dispatched::<W>(payload).await
+    pub async fn run_dispatched<W: crate::Workflow>(
+        payload: W::Payload,
+        attempt: &laravel::queue::Attempt,
+    ) -> laravel::Result<()> {
+        crate::runner::run_dispatched::<W>(payload, attempt).await
     }
 }

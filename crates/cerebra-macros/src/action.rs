@@ -24,7 +24,9 @@ const OPTIONS: &[&str] = &[
     "debounce_for",
     "debounce_id",
     "max_wait",
+    "failed",
     "name",
+    "payloads",
 ];
 const QUEUED_ONLY: &[&str] = &[
     "queue",
@@ -35,6 +37,7 @@ const QUEUED_ONLY: &[&str] = &[
     "debounce_for",
     "debounce_id",
     "max_wait",
+    "failed",
     "name",
 ];
 
@@ -42,72 +45,240 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     let options = options::parse(attribute, OPTIONS, "action")?;
     let function: ItemFn = syn::parse2(item)?;
     let signature = &function.sig;
-    checked(signature)?;
+    let payloads = payload_list(&options)?;
+    checked(signature, payloads.is_some())?;
     let mut inputs = signature.inputs.iter();
-    let (payload, mutable) = payload(inputs.next(), signature)?;
+    let (declared, mutable) = payload(inputs.next(), signature)?;
+    if payloads.is_none() && matches!(declared, Type::ImplTrait(_)) {
+        return Err(syn::Error::new_spanned(
+            declared,
+            "an action generic over its payload lists the payload types it serves, as in \
+             `#[cerebra::action(payloads = [Checkout, Renewal])]` (ADR 0010 D4)",
+        ));
+    }
     let queued = options.flag("queued").is_some();
     queued_options(&options, signature, queued, mutable)?;
-    let (names, types, resolve) = services(inputs)?;
-
+    let services = services(inputs)?;
     let ident = &signature.ident;
     let vis = &function.vis;
     let module_vis = reexported(vis);
-    let pass = if mutable { quote!(payload) } else { quote!(&*payload) };
-    let run_if = options.value("run_if").map(|option| {
-        let predicate = &option.value;
-        quote_spanned!(predicate.span()=> .run_if(#predicate))
-    });
-    let conditional = run_if.is_some();
-    let durable = durable_options(&options);
-    let call_output = match &signature.output {
-        ReturnType::Default => quote!(()),
-        ReturnType::Type(_, output) => quote!(#output),
+    let action = Action {
+        options: &options,
+        ident,
+        vis,
+        mutable,
+        queued,
+        services: &services,
+        output: &signature.output,
     };
-    let into_flow = quote_spanned! {call_output.span()=>
-        ::cerebra::__private::IntoFlow::into_flow(#ident(#pass, #(#names),*).await)
-    };
-    let call = format_ident!("__cerebra_call_{ident}");
-    let step = format_ident!("__cerebra_step_{ident}");
-    let run = format_ident!("__cerebra_run_{ident}");
-    let inline = format_ident!("__cerebra_inline_{ident}");
     let doc = format!("Cerebra companion of the [`{ident}`](fn@super::{ident}) action.");
 
-    let queue = options::option_tokens(options.value("queue").map(options::string).transpose()?.as_ref());
-    let queuing = if queued {
-        Some(Queuing::new(&options, ident, payload)?)
-    } else {
-        None
-    };
-    let new_step = if let Some(queuing) = &queuing {
-        let enqueue = &queuing.enqueue;
-        quote!(::cerebra::Step::__queued(#ident::NAME, #enqueue, #call))
-    } else {
-        quote!(::cerebra::Step::__new(#ident::NAME, ::cerebra::StepKind::Action, #call))
-    };
-    let queued_items = queuing
-        .as_ref()
-        .map(|queuing| queuing.items(vis, payload, ident, &names, &resolve, &queue, &step));
-    let queued_exports = queuing.as_ref().map(|queuing| queuing.exports(&module_vis, ident));
-    let queued_info = options::option_tokens(queuing.as_ref().map(|queuing| queuing.info(ident, &queue)).as_ref());
-    let runner = format_ident!("__cerebra_runner_{ident}");
-    let runner_item = runner_item(&runner, payload, &inline, queuing.as_ref());
-    let registration = registration(ident, payload, conditional, &queued_info, &types, &runner);
+    let Some(payloads) = payloads else {
+        let instance = Instance {
+            base: ident.clone(),
+            companion: ident.clone(),
+            job: format_ident!("Job"),
+            label: None,
+        };
+        let parts = action.generate(&instance, declared)?;
+        let Parts {
+            items,
+            step,
+            run,
+            queuing,
+            registration,
+            ..
+        } = &parts;
+        let queued_exports = queuing.as_ref().map(|queuing| queuing.exports(&module_vis));
+        // Everything that names user code (payload, parameter types, `run_if`) is generated
+        // next to the function, so paths resolve exactly as the user wrote them. The companion
+        // module only re-exports it.
+        return Ok(quote! {
+            #function
 
-    // Everything that names user code (payload, parameter types, `run_if`) is generated next
-    // to the function, so paths resolve exactly as the user wrote them. The companion module
-    // only re-exports it.
+            #items
+
+            #[doc = #doc]
+            #vis mod #ident {
+                /// The action's stable name: its module path.
+                pub const NAME: &str = ::core::module_path!();
+
+                /// This action as a workflow step.
+                #[allow(unused_imports)]
+                #module_vis use super::#step as step;
+
+                /// Run this action now, in this process: validate the payload, check `run_if`, and
+                /// emit the action's events.
+                #[allow(unused_imports)]
+                #module_vis use super::#run as run;
+
+                #queued_exports
+            }
+
+            #registration
+        });
+    };
+
+    generic(&action, &function, &payloads, &module_vis, &doc)
+}
+
+/// An action generic over its payload: one concrete expansion per payload type, and a trait in
+/// the companion module that picks the right one (ADR 0010 D4).
+fn generic(
+    action: &Action<'_>,
+    function: &ItemFn,
+    payloads: &[syn::Path],
+    module_vis: &TokenStream,
+    doc: &str,
+) -> syn::Result<TokenStream> {
+    let (ident, vis, queued) = (action.ident, action.vis, action.queued);
+    let mut items = Vec::new();
+    let mut module_items = Vec::new();
+    let mut registrations = Vec::new();
+    let mut impls = Vec::new();
+    for path in payloads {
+        let last = path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string())
+            .unwrap_or_default();
+        let instance = Instance {
+            base: format_ident!("{ident}_for_{}", snake(&last)),
+            companion: ident.clone(),
+            job: format_ident!("{last}Job"),
+            label: Some(last),
+        };
+        let ty: Type = syn::parse_quote!(#path);
+        let parts = action.generate(&instance, &ty)?;
+        let Parts {
+            items: instance_items,
+            step,
+            run,
+            queuing,
+            registration,
+            alias,
+        } = parts;
+        let dispatch = queuing.as_ref().map(|queuing| {
+            let dispatch_with = &queuing.dispatch_with;
+            quote! {
+                fn __dispatch_with(
+                    payload: Self,
+                    options: ::std::boxed::Box<
+                        dyn ::core::ops::FnOnce(::cerebra::DispatchOptions) -> ::cerebra::DispatchOptions + ::core::marker::Send,
+                    >,
+                ) -> ::cerebra::BoxFuture<'static, ::laravel::Result<::core::option::Option<::cerebra::JobId>>> {
+                    ::std::boxed::Box::pin(super::#dispatch_with(payload, options))
+                }
+            }
+        });
+        impls.push(quote! {
+            impl Payloads for super::#alias {
+                fn __step() -> ::cerebra::Step<Self> {
+                    super::#step()
+                }
+
+                fn __run(payload: &mut Self) -> ::cerebra::BoxFuture<'_, ::laravel::Result<::cerebra::Flow>> {
+                    ::std::boxed::Box::pin(super::#run(payload))
+                }
+
+                #dispatch
+            }
+        });
+        module_items.push(queuing.as_ref().map(Queuing::job_items));
+        items.push(instance_items);
+        registrations.push(registration);
+    }
+    let (dispatch, trait_dispatch) = generic_dispatch(queued, module_vis);
     Ok(quote! {
         #function
 
+        #(#items)*
+
+        #[doc = #doc]
+        #vis mod #ident {
+            /// The action's stable name: its module path, the same for every payload type.
+            pub const NAME: &str = ::core::module_path!();
+
+            /// The payload types this action serves, each with its own expansion.
+            pub trait Payloads: ::cerebra::Payload + ::core::marker::Sized {
+                #[doc(hidden)]
+                fn __step() -> ::cerebra::Step<Self>;
+
+                #[doc(hidden)]
+                fn __run(payload: &mut Self) -> ::cerebra::BoxFuture<'_, ::laravel::Result<::cerebra::Flow>>;
+
+                #trait_dispatch
+            }
+
+            /// This action as a workflow step, for the workflow's payload `P`.
+            #[must_use]
+            #[allow(dead_code)]
+            #module_vis fn step<P: Payloads>() -> ::cerebra::Step<P> {
+                P::__step()
+            }
+
+            /// Run this action now, in this process, on payload `P`: validate it, check
+            /// `run_if`, and emit the action's events.
+            ///
+            /// # Errors
+            ///
+            /// Returns `cerebra::Error::InvalidPayload` when the payload fails validation, and
+            /// otherwise the action's own error.
+            #[allow(dead_code)]
+            #module_vis async fn run<P: Payloads>(payload: &mut P) -> ::laravel::Result<::cerebra::Flow> {
+                P::__run(payload).await
+            }
+
+            #dispatch
+
+            #(#module_items)*
+
+            #(#impls)*
+        }
+
+        #(#registrations)*
+    })
+}
+
+/// The pieces of one concrete expansion.
+struct Concrete<'a> {
+    vis: &'a Visibility,
+    payload: &'a Type,
+    call: &'a Ident,
+    step: &'a Ident,
+    run: &'a Ident,
+    inline: &'a Ident,
+    new_step: &'a TokenStream,
+    durable: &'a TokenStream,
+    run_if: Option<&'a TokenStream>,
+    body: &'a TokenStream,
+    ident: &'a Ident,
+    rest: &'a TokenStream,
+}
+
+/// The call, step, inline step and `run` of one concrete expansion, then `rest`.
+fn concrete_items(concrete: &Concrete<'_>) -> TokenStream {
+    let Concrete {
+        vis,
+        payload,
+        call,
+        step,
+        run,
+        inline,
+        new_step,
+        durable,
+        run_if,
+        body,
+        ident,
+        rest,
+    } = concrete;
+    quote! {
         #[doc(hidden)]
         #[allow(dead_code)]
         fn #call<'a>(
             payload: &'a mut #payload,
         ) -> ::cerebra::BoxFuture<'a, ::laravel::Result<::cerebra::Flow>> {
-            ::std::boxed::Box::pin(async move {
-                #(#resolve)*
-                #into_flow
-            })
+            ::std::boxed::Box::pin(async move { #body })
         }
 
         /// The action as a workflow step.
@@ -139,34 +310,255 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
             ::cerebra::__private::run_action(#inline(), payload).await
         }
 
-        #queued_items
+        #rest
+    }
+}
 
-        #runner_item
+/// A generic queued action's `dispatch` and `dispatch_with`, and the trait method behind them.
+fn generic_dispatch(queued: bool, module_vis: &TokenStream) -> (Option<TokenStream>, Option<TokenStream>) {
+    let dispatch = queued.then(|| {
+        quote! {
+            /// Queue this action on its own, for payload `P`.
+            ///
+            /// # Errors
+            ///
+            /// Returns `cerebra::Error::InvalidPayload` when the payload fails validation, and
+            /// otherwise the queue's error.
+            #[allow(dead_code)]
+            #module_vis async fn dispatch<P: Payloads>(
+                payload: P,
+            ) -> ::laravel::Result<::core::option::Option<::cerebra::JobId>> {
+                P::__dispatch_with(payload, ::std::boxed::Box::new(|options| options)).await
+            }
 
-        #[doc = #doc]
-        #vis mod #ident {
-            /// The action's stable name: its module path.
-            pub const NAME: &str = ::core::module_path!();
-
-            /// This action as a workflow step.
-            #[allow(unused_imports)]
-            #module_vis use super::#step as step;
-
-            /// Run this action now, in this process: validate the payload, check `run_if`, and
-            /// emit the action's events.
-            #[allow(unused_imports)]
-            #module_vis use super::#run as run;
-
-            #queued_exports
+            /// Queue this action on its own, for payload `P`, with this dispatch's connection,
+            /// queue or delay.
+            ///
+            /// # Errors
+            ///
+            /// Returns `cerebra::Error::InvalidPayload` when the payload fails validation, and
+            /// otherwise the queue's error.
+            #[allow(dead_code)]
+            #module_vis async fn dispatch_with<P: Payloads>(
+                payload: P,
+                options: impl ::core::ops::FnOnce(::cerebra::DispatchOptions) -> ::cerebra::DispatchOptions
+                    + ::core::marker::Send
+                    + 'static,
+            ) -> ::laravel::Result<::core::option::Option<::cerebra::JobId>> {
+                P::__dispatch_with(payload, ::std::boxed::Box::new(options)).await
+            }
         }
+    });
+    let trait_dispatch = queued.then(|| {
+        quote! {
+            #[doc(hidden)]
+            fn __dispatch_with(
+                payload: Self,
+                options: ::std::boxed::Box<
+                    dyn ::core::ops::FnOnce(::cerebra::DispatchOptions) -> ::cerebra::DispatchOptions + ::core::marker::Send,
+                >,
+            ) -> ::cerebra::BoxFuture<'static, ::laravel::Result<::core::option::Option<::cerebra::JobId>>>;
+        }
+    });
+    (dispatch, trait_dispatch)
+}
 
-        #registration
+/// `payloads = [Checkout, Renewal]`: the payload types an action generic over its payload
+/// serves (ADR 0010 D4).
+fn payload_list(options: &options::Options) -> syn::Result<Option<Vec<syn::Path>>> {
+    let Some(option) = options.value("payloads") else {
+        return Ok(None);
+    };
+    let message = "`payloads` lists the payload types, such as `payloads = [Checkout, Renewal]`";
+    let syn::Expr::Array(array) = &option.value else {
+        return Err(syn::Error::new_spanned(&option.value, message));
+    };
+    let mut paths = Vec::new();
+    for element in &array.elems {
+        match element {
+            syn::Expr::Path(path) if path.qself.is_none() => paths.push(path.path.clone()),
+            other => return Err(syn::Error::new_spanned(other, message)),
+        }
+    }
+    if paths.is_empty() {
+        return Err(syn::Error::new_spanned(&option.value, message));
+    }
+    Ok(Some(paths))
+}
+
+/// `failed = hook`: an `async fn(&P, &cerebra::JobFailure)` the job calls once it fails for
+/// good, with the typed, redacted failure (ADR 0010 D5). Returns the generated helper's name.
+fn failed_hook(
+    options: &options::Options,
+    ident: &Ident,
+    companion: &Ident,
+    job: &Ident,
+    helpers: &mut Vec<TokenStream>,
+) -> Option<Ident> {
+    options.value("failed").map(|option| {
+        let helper = format_ident!("__cerebra_failed_{ident}");
+        let hook = &option.value;
+        helpers.push(quote_spanned! {hook.span()=>
+            #[doc(hidden)]
+            async fn #helper(job: #companion::#job, error: &::laravel::Error) -> ::laravel::Result<()> {
+                let payload = job.payload.0;
+                let payload = &payload;
+                ::cerebra::__private::failed_hook(payload, error, |failure| async move {
+                    #hook(payload, &failure).await
+                })
+                .await
+            }
+        });
+        helper
     })
+}
+
+/// `PascalCase` as `snake_case`, for the names of a payload's expansion.
+fn snake(name: &str) -> String {
+    let mut snake = String::new();
+    for (index, character) in name.char_indices() {
+        if character.is_uppercase() && index > 0 {
+            snake.push('_');
+        }
+        snake.extend(character.to_lowercase());
+    }
+    snake
+}
+
+/// One expansion of an action: the names of its generated items.
+struct Instance {
+    /// The suffix of the generated items' names: the function's name, or
+    /// `<function>_for_<payload>` for each payload of a generic action.
+    base: Ident,
+    /// The companion module: the function's name.
+    companion: Ident,
+    /// The job's name in the companion module.
+    job: Ident,
+    /// The payload's name, for a generic action.
+    label: Option<String>,
+}
+
+/// What every expansion of one action shares.
+struct Action<'a> {
+    options: &'a options::Options,
+    ident: &'a Ident,
+    vis: &'a Visibility,
+    mutable: bool,
+    queued: bool,
+    services: &'a (Vec<Ident>, Vec<&'a Type>, Vec<TokenStream>),
+    output: &'a ReturnType,
+}
+
+/// One expansion's items next to the function, and what the companion module needs of them.
+struct Parts {
+    items: TokenStream,
+    step: Ident,
+    run: Ident,
+    queuing: Option<Queuing>,
+    registration: TokenStream,
+    alias: Ident,
+}
+
+impl Action<'_> {
+    /// The concrete items of the action for `payload`.
+    fn generate(&self, instance: &Instance, payload: &Type) -> syn::Result<Parts> {
+        let Self {
+            options,
+            ident,
+            vis,
+            mutable,
+            queued,
+            services: (names, types, resolve),
+            output,
+        } = self;
+        let base = &instance.base;
+        let pass = if *mutable { quote!(payload) } else { quote!(&*payload) };
+        let run_if = options.value("run_if").map(|option| {
+            let predicate = &option.value;
+            quote_spanned!(predicate.span()=> .run_if(#predicate))
+        });
+        let conditional = run_if.is_some();
+        let durable = durable_options(options);
+        let call_output = match output {
+            ReturnType::Default => quote!(()),
+            ReturnType::Type(_, output) => quote!(#output),
+        };
+        let into_flow = quote_spanned! {call_output.span()=>
+            ::cerebra::__private::IntoFlow::into_flow(#ident(#pass, #(#names),*).await)
+        };
+        let call = format_ident!("__cerebra_call_{base}");
+        let step = format_ident!("__cerebra_step_{base}");
+        let run = format_ident!("__cerebra_run_{base}");
+        let inline = format_ident!("__cerebra_inline_{base}");
+        let alias = format_ident!("__cerebra_payload_{base}");
+
+        let queue = options::option_tokens(options.value("queue").map(options::string).transpose()?.as_ref());
+        let queuing = if *queued {
+            Some(Queuing::new(options, instance, payload)?)
+        } else {
+            None
+        };
+        let new_step = if let Some(queuing) = &queuing {
+            let enqueue = &queuing.enqueue;
+            quote!(::cerebra::Step::__queued(#ident::NAME, #enqueue, #call))
+        } else {
+            quote!(::cerebra::Step::__new(#ident::NAME, ::cerebra::StepKind::Action, #call))
+        };
+        // A queued action's items declare the payload's alias; others declare it here.
+        let queued_items = queuing.as_ref().map_or_else(
+            || {
+                quote! {
+                    #[doc(hidden)]
+                    #[allow(non_camel_case_types, dead_code)]
+                    type #alias = #payload;
+                }
+            },
+            |queuing| queuing.items(vis, payload, names, resolve, &queue, &step),
+        );
+        let queued_info = options::option_tokens(queuing.as_ref().map(|queuing| queuing.info(&queue)).as_ref());
+        let runner = format_ident!("__cerebra_runner_{base}");
+        let runner_item = runner_item(&runner, payload, &inline, queuing.as_ref());
+        let (name, path) = match &instance.label {
+            None => (quote!(::core::stringify!(#ident)), quote!(#ident::NAME)),
+            Some(label) => {
+                let name = format!("{ident}<{label}>");
+                let suffix = format!("::{ident}<{label}>");
+                (quote!(#name), quote!(::core::concat!(::core::module_path!(), #suffix)))
+            }
+        };
+        let registration = registration(&name, &path, payload, conditional, &queued_info, types, &runner);
+        let items = concrete_items(&Concrete {
+            vis,
+            payload,
+            call: &call,
+            step: &step,
+            run: &run,
+            inline: &inline,
+            new_step: &new_step,
+            durable: &durable,
+            run_if: run_if.as_ref(),
+            body: &quote! {
+                #(#resolve)*
+                #into_flow
+            },
+            ident,
+            rest: &quote!(#queued_items #runner_item),
+        });
+        Ok(Parts {
+            items,
+            step,
+            run,
+            queuing,
+            registration,
+            alias,
+        })
+    }
 }
 
 /// The action's registry entry, for `cerebra:show` and `cerebra:run`.
 fn registration(
-    ident: &Ident,
+    name: &TokenStream,
+    path: &TokenStream,
     payload: &Type,
     conditional: bool,
     queued_info: &TokenStream,
@@ -176,8 +568,8 @@ fn registration(
     quote! {
         ::cerebra::__private::inventory::submit! {
             ::cerebra::registry::ActionInfo {
-                name: ::core::stringify!(#ident),
-                path: #ident::NAME,
+                name: #name,
+                path: #path,
                 payload: ::core::any::type_name::<#payload>,
                 sensitive: <#payload as ::cerebra::Payload>::sensitive_keys,
                 conditional: #conditional,
@@ -244,18 +636,20 @@ fn services<'a>(inputs: impl Iterator<Item = &'a FnArg>) -> syn::Result<(Vec<Ide
     Ok((names, types, resolve))
 }
 
-/// An action is a non-generic `async fn`.
-fn checked(signature: &syn::Signature) -> syn::Result<()> {
+/// An action is an `async fn`, generic only when it lists the payloads it serves.
+fn checked(signature: &syn::Signature, generic: bool) -> syn::Result<()> {
     if signature.asyncness.is_none() {
         return Err(syn::Error::new_spanned(
             signature.fn_token,
             "an action is an `async fn`",
         ));
     }
-    if !signature.generics.params.is_empty() || signature.generics.where_clause.is_some() {
+    if !generic && (!signature.generics.params.is_empty() || signature.generics.where_clause.is_some()) {
         return Err(syn::Error::new_spanned(
             &signature.generics,
-            "an action can't be generic: it takes a concrete payload type (ADR 0001)",
+            "an action generic over its payload lists the payload types it serves, as in \
+             `#[cerebra::action(payloads = [Checkout, Renewal])]`: each gets a concrete expansion \
+             (ADR 0001, ADR 0010 D4)",
         ));
     }
     Ok(())
@@ -353,6 +747,11 @@ fn durable_options(options: &options::Options) -> TokenStream {
 /// What a queued action adds: a concrete job in the action's companion module, and the
 /// functions that queue it (ADR 0004, ADR 0008 D1 and D2).
 struct Queuing {
+    /// The companion module, which holds the job and `NAME`.
+    companion: Ident,
+    /// The job's name in the companion module: `Job`, or `<Payload>Job` for each payload of an
+    /// action that serves several (ADR 0010 D4).
+    job: Ident,
     alias: Ident,
     handle: Ident,
     defaults: Ident,
@@ -361,6 +760,8 @@ struct Queuing {
     dispatch: Ident,
     dispatch_with: Ident,
     debounce: Option<Ident>,
+    /// The generated function that calls the action's `failed` hook, if it has one.
+    failed: Option<Ident>,
     /// `#[job(..)]`'s options. Values that are expressions are evaluated by `helpers`, next to
     /// the function, so they resolve as the user wrote them; only literals go into the module.
     job_options: Vec<TokenStream>,
@@ -403,12 +804,21 @@ fn span_helper(name: &Ident, value: &syn::Expr) -> TokenStream {
 }
 
 impl Queuing {
-    fn new(options: &options::Options, ident: &Ident, payload: &Type) -> syn::Result<Self> {
+    fn new(options: &options::Options, instance: &Instance, payload: &Type) -> syn::Result<Self> {
+        let ident = &instance.base;
+        let companion = &instance.companion;
+        let job = &instance.job;
         let mut job_options = Vec::new();
         let mut helpers = Vec::new();
         for key in ["name", "queue"] {
             if let Some(option) = options.value(key) {
-                let (path, value) = (&option.path, options::string(option)?);
+                let (path, mut value) = (&option.path, options::string(option)?);
+                // Each payload's job needs a name of its own (ADR 0010 D4).
+                if key == "name"
+                    && let Some(suffix) = &instance.label
+                {
+                    value = syn::LitStr::new(&format!("{}<{suffix}>", value.value()), value.span());
+                }
                 job_options.push(quote!(#path = #value));
             }
         }
@@ -462,6 +872,7 @@ impl Queuing {
             });
             helper
         });
+        let failed = failed_hook(options, ident, companion, job, &mut helpers);
         let connection = options::option_tokens(options.value("connection").map(options::string).transpose()?.as_ref());
         let delay = options::option_tokens(
             options
@@ -479,6 +890,8 @@ impl Queuing {
                 .as_ref(),
         );
         Ok(Self {
+            companion: companion.clone(),
+            job: job.clone(),
             alias: format_ident!("__cerebra_payload_{ident}"),
             handle: format_ident!("__cerebra_handle_{ident}"),
             defaults: format_ident!("__cerebra_defaults_{ident}"),
@@ -487,6 +900,7 @@ impl Queuing {
             dispatch: format_ident!("__cerebra_dispatch_{ident}"),
             dispatch_with: format_ident!("__cerebra_dispatch_with_{ident}"),
             debounce,
+            failed,
             job_options,
             helpers,
             connection,
@@ -500,13 +914,14 @@ impl Queuing {
         &self,
         vis: &Visibility,
         payload: &Type,
-        ident: &Ident,
         names: &[Ident],
         resolve: &[TokenStream],
         queue: &TokenStream,
         step: &Ident,
     ) -> TokenStream {
         let Self {
+            companion,
+            job: job_type,
             alias,
             handle,
             defaults,
@@ -520,6 +935,7 @@ impl Queuing {
             debounce,
             ..
         } = self;
+        let ident = companion;
         let (debounce_key, debounce_field) = debounce
             .as_ref()
             .map(|helper| (quote!(let debounce = #helper(payload, &options)?;), quote!(debounce,)))
@@ -534,9 +950,9 @@ impl Queuing {
             /// The job's work in a worker. Services are resolved inside `run_queued`, so a
             /// failing service is redacted and reported like the action's own error (ADR 0004 D7).
             #[doc(hidden)]
-            async fn #handle(job: #ident::Job) -> ::laravel::Result<()> {
+            async fn #handle(job: #ident::#job_type, attempt: &::laravel::queue::Attempt) -> ::laravel::Result<()> {
                 let payload = job.payload.0;
-                ::cerebra::__private::run_queued(#ident::NAME, &payload, job.run, async {
+                ::cerebra::__private::run_queued(#ident::NAME, &payload, job.run, attempt, async {
                     #(#resolve)*
                     ::cerebra::__private::IntoFlow::into_flow(#ident(&payload, #(#names),*).await)
                 })
@@ -556,11 +972,11 @@ impl Queuing {
             async fn #prepare(
                 payload: &#payload,
                 options: ::cerebra::DispatchOptions,
-            ) -> ::laravel::Result<(#ident::Job, ::cerebra::DispatchOptions)> {
+            ) -> ::laravel::Result<(#ident::#job_type, ::cerebra::DispatchOptions)> {
                 ::cerebra::__private::check_route(payload, &options)?;
                 #debounce_key
                 ::cerebra::__private::queued(#ident::NAME, payload, &options).await?;
-                let job = #ident::Job {
+                let job = #ident::#job_type {
                     payload: ::cerebra::Stored(::core::clone::Clone::clone(payload)),
                     run: ::cerebra::__private::origin(),
                     #debounce_field
@@ -625,11 +1041,11 @@ impl Queuing {
     }
 
     /// The registry's `QueuedInfo` for the action.
-    fn info(&self, ident: &Ident, queue: &TokenStream) -> TokenStream {
-        let connection = &self.connection;
+    fn info(&self, queue: &TokenStream) -> TokenStream {
+        let (connection, companion, job) = (&self.connection, &self.companion, &self.job);
         quote! {
             ::cerebra::registry::QueuedInfo {
-                job: <#ident::Job as ::laravel::queue::Job>::NAME,
+                job: <#companion::#job as ::laravel::queue::Job>::NAME,
                 connection: #connection,
                 queue: #queue,
             }
@@ -638,17 +1054,45 @@ impl Queuing {
 
     /// The items in the companion module: the job, named `Job` there, so it can't clash with a
     /// type of the function's module (ADR 0008 D2), and the dispatch functions.
-    fn exports(&self, module_vis: &TokenStream, ident: &Ident) -> TokenStream {
+    fn exports(&self, module_vis: &TokenStream) -> TokenStream {
         let Self {
-            alias,
-            handle,
             dispatch,
             dispatch_with,
+            ..
+        } = self;
+        let job = self.job_items();
+        quote! {
+            #job
+
+            /// Queue this action on its own.
+            #[allow(unused_imports)]
+            #module_vis use super::#dispatch as dispatch;
+
+            /// Queue this action on its own, with this dispatch's connection, queue or delay.
+            #[allow(unused_imports)]
+            #module_vis use super::#dispatch_with as dispatch_with;
+        }
+    }
+
+    /// The job, in the companion module.
+    fn job_items(&self) -> TokenStream {
+        let Self {
+            companion: ident,
+            job: job_type,
+            alias,
+            handle,
             debounce,
             job_options,
             ..
         } = self;
         let job_doc = format!("The job that runs the queued action [`{ident}`](fn@super::{ident}) in a worker.");
+        let failed = self.failed.as_ref().map(|helper| {
+            quote! {
+                async fn failed(self, error: &::laravel::Error) -> ::laravel::Result<()> {
+                    super::#helper(self, error).await
+                }
+            }
+        });
         let (debounce, debounce_field) = debounce
             .as_ref()
             .map(|_| {
@@ -670,7 +1114,7 @@ impl Queuing {
         quote! {
             #[doc = #job_doc]
             #[derive(::laravel::queue::Queueable)]
-            pub struct Job {
+            pub struct #job_type {
                 /// The payload, its sensitive values encrypted (ADR 0002 D5).
                 pub payload: ::cerebra::Stored<super::#alias>,
                 /// The run that queued the action, resumed while it runs.
@@ -680,21 +1124,15 @@ impl Queuing {
             }
 
             #[::laravel::queue::job(#(#job_options),*)]
-            impl Job {
-                async fn handle(self) -> ::laravel::Result<()> {
-                    super::#handle(self).await
+            impl #job_type {
+                async fn handle(self, attempt: &::laravel::queue::Attempt) -> ::laravel::Result<()> {
+                    super::#handle(self, attempt).await
                 }
+
+                #failed
 
                 #debounce
             }
-
-            /// Queue this action on its own.
-            #[allow(unused_imports)]
-            #module_vis use super::#dispatch as dispatch;
-
-            /// Queue this action on its own, with this dispatch's connection, queue or delay.
-            #[allow(unused_imports)]
-            #module_vis use super::#dispatch_with as dispatch_with;
         }
     }
 }
@@ -890,7 +1328,7 @@ mod tests {
             "{output}"
         );
         assert!(
-            output.contains("super :: __cerebra_handle_send_receipt (self) . await"),
+            output.contains("super :: __cerebra_handle_send_receipt (self , attempt) . await"),
             "{output}"
         );
         assert!(
@@ -914,6 +1352,84 @@ mod tests {
             plain.contains("dispatch_defaults (:: core :: option :: Option :: None , :: core :: option :: Option :: None , :: core :: option :: Option :: None)"),
             "{plain}"
         );
+    }
+
+    #[test]
+    fn a_generic_action_is_expanded_per_payload() {
+        let output = expanded(
+            quote!(
+                queued,
+                name = "billing.charge",
+                payloads = [Checkout, crate::billing::Renewal]
+            ),
+            quote!(
+                pub async fn charge(order: &impl HasCard, gateway: Inject<Gateway>) {}
+            ),
+        );
+        for expected in [
+            "fn __cerebra_step_charge_for_checkout () -> :: cerebra :: Step < Checkout >",
+            "fn __cerebra_step_charge_for_renewal () -> :: cerebra :: Step < crate :: billing :: Renewal >",
+            "type __cerebra_payload_charge_for_renewal = crate :: billing :: Renewal ;",
+            "pub struct CheckoutJob",
+            "pub struct RenewalJob",
+            "job (name = \"billing.charge<Checkout>\"",
+            "job (name = \"billing.charge<Renewal>\"",
+            "pub trait Payloads : :: cerebra :: Payload + :: core :: marker :: Sized",
+            "impl Payloads for super :: __cerebra_payload_charge_for_checkout",
+            "pub fn step < P : Payloads > () -> :: cerebra :: Step < P > { P :: __step () }",
+            "pub async fn dispatch < P : Payloads >",
+            "name : \"charge<Checkout>\" , path : :: core :: concat ! (:: core :: module_path ! () , \"::charge<Checkout>\")",
+            "into_flow (charge (& * payload , __cerebra_0) . await)",
+        ] {
+            assert!(output.contains(expected), "{expected}: {output}");
+        }
+
+        let sync = expanded(
+            quote!(payloads = [Checkout]),
+            quote!(
+                async fn charge<P: HasCard>(order: &mut P) {}
+            ),
+        );
+        assert!(sync.contains("pub (super) fn step < P : Payloads >"), "{sync}");
+        assert!(!sync.contains("fn dispatch"), "{sync}");
+        assert!(
+            sync.contains("type __cerebra_payload_charge_for_checkout = Checkout ;"),
+            "{sync}"
+        );
+        assert_eq!(snake("RenewalOrder"), "renewal_order");
+    }
+
+    #[test]
+    fn a_failed_hook_gets_the_typed_failure() {
+        let output = expanded(
+            quote!(queued, failed = on_failed),
+            quote!(
+                pub async fn charge(order: &Order) {}
+            ),
+        );
+        assert!(
+            output.contains("async fn __cerebra_failed_charge (job : charge :: Job , error : & :: laravel :: Error)"),
+            "{output}"
+        );
+        assert!(
+            output.contains(
+                "failed_hook (payload , error , | failure | async move { on_failed (payload , & failure) . await })"
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains("async fn failed (self , error : & :: laravel :: Error) -> :: laravel :: Result < () > { super :: __cerebra_failed_charge (self , error) . await }"),
+            "{output}"
+        );
+        let error = expand(
+            quote!(failed = on_failed),
+            quote!(
+                async fn charge(order: &Order) {}
+            ),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("`failed` is an option of queued actions"), "{error}");
     }
 
     #[test]
@@ -1085,6 +1601,43 @@ mod tests {
     }
 
     #[test]
+    fn invalid_generic_actions_have_actionable_errors() {
+        for (attribute, item, expected) in [
+            (
+                quote!(payloads = Checkout),
+                quote!(
+                    async fn a(p: &impl HasCard) {}
+                ),
+                "`payloads` lists the payload types",
+            ),
+            (
+                quote!(payloads = [Checkout, 1]),
+                quote!(
+                    async fn a(p: &impl HasCard) {}
+                ),
+                "`payloads` lists the payload types",
+            ),
+            (
+                quote!(payloads = []),
+                quote!(
+                    async fn a(p: &impl HasCard) {}
+                ),
+                "`payloads` lists the payload types",
+            ),
+            (
+                quote!(),
+                quote!(
+                    async fn a(p: &mut impl HasCard) {}
+                ),
+                "lists the payload types it serves",
+            ),
+        ] {
+            let error = error(attribute, item);
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+    }
+
+    #[test]
     fn invalid_actions_have_actionable_errors() {
         for (attribute, item, expected) in [
             (
@@ -1106,7 +1659,7 @@ mod tests {
                 quote!(
                     async fn a<T>(p: &mut T) {}
                 ),
-                "can't be generic",
+                "lists the payload types it serves",
             ),
             (
                 quote!(),
@@ -1117,7 +1670,7 @@ mod tests {
                     {
                     }
                 ),
-                "can't be generic",
+                "lists the payload types it serves",
             ),
             (
                 quote!(),

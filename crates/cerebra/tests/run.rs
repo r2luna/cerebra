@@ -283,6 +283,30 @@ async fn a_failure_is_redacted_and_not_saved(app: Application) {
     assert_eq!(history(), None);
 }
 
+/// The same failure in a workflow: `cerebra:run` shows the run's error redacted with every
+/// secret the run saw.
+#[laravel::test(app = app)]
+async fn a_failing_workflow_is_redacted(app: Application) {
+    let result = app
+        .command("cerebra:run")
+        .expects_choice("What do you want to run?", target(Register::NAME))
+        .expects_question("email", "john@example.com")
+        .expects_password("password", SECRET)
+        .expects_question("age", "42")
+        .expects_confirmation("admin", false)
+        .expects_confirmation("Fill optional fields?", true)
+        .expects_question("nickname", "fail")
+        .expects_question("rating", "")
+        .expects_password("tags (JSON or text)", "")
+        .expects_choice("newsletter", "omit".to_owned())
+        .expects_confirmation("Execute?", true)
+        .await;
+    result
+        .assert_exit_code(1)
+        .assert_error_output_contains("rejected [redacted]");
+    assert!(!format!("{}{}", result.output(), result.error_output()).contains(SECRET));
+}
+
 /// "fills optional properties when accepted" and "prompts bool with confirm": an empty optional
 /// field is left out, a number is parsed, and other types take JSON.
 #[laravel::test(app = app)]

@@ -16,7 +16,7 @@ use crate::events::{
 use crate::run::{CurrentRun, Pending, Scope, keyed, remember, resume, seen};
 use crate::sensitive::Secrets;
 use crate::step::BoxFuture;
-use crate::{DispatchOptions, Error, Flow, Payload, Step, StepKind, Workflow};
+use crate::{DispatchOptions, Error, Flow, JobFailure, Payload, Step, StepKind, Workflow};
 
 /// Run `W` now: validate the payload, then run every step in one database transaction.
 pub(crate) async fn run_workflow<W: Workflow>(mut payload: W::Payload) -> laravel::Result<W::Payload> {
@@ -40,8 +40,18 @@ pub(crate) fn nested<W: Workflow>(payload: &mut W::Payload) -> BoxFuture<'_, lar
 /// `W` run by a queue worker, from `W::dispatch`: like [`run_workflow`], but the error handed
 /// to Laravel is redacted with every secret the run saw, since Laravel stores it in
 /// `failed_jobs` (ADR 0002 D7, ADR 0004).
-pub(crate) async fn run_dispatched<W: Workflow>(payload: W::Payload) -> laravel::Result<()> {
-    run_redacted::<W>(payload).await.map(drop)
+pub(crate) async fn run_dispatched<W: Workflow>(
+    mut payload: W::Payload,
+    attempt: &laravel::queue::Attempt,
+) -> laravel::Result<()> {
+    // The job's failure is built from the original error, classified and named before it is
+    // redacted, so a `cerebra::fatal` workflow isn't retried (ADR 0010 D5, review m1).
+    if let Err(error) = validate(W::NAME, &payload).await {
+        return Err(failed_job(&error, &payload.__secrets(), attempt));
+    }
+    scoped(W::NAME, W::QUEUE, &W::steps(), &mut payload)
+        .await
+        .map_err(|failure| failed_job(&failure.error, &failure.secrets, attempt))
 }
 
 /// Run `W` now, like [`run_workflow`], but with every error redacted with the secrets the run
@@ -108,11 +118,12 @@ pub(crate) async fn run_queued<P: Payload, F: Future<Output = laravel::Result<Fl
     action: &'static str,
     payload: &P,
     origin: Option<CurrentRun>,
+    attempt: &laravel::queue::Attempt,
     work: F,
 ) -> laravel::Result<()> {
     resume(origin, async {
         let result = executed(action, payload, work).await;
-        settled(action, payload, result).await
+        settled(action, payload, result, attempt).await
     })
     .await
 }
@@ -127,7 +138,12 @@ async fn executed<P: Payload, F: Future<Output = laravel::Result<Flow>>>(
     ActionProcessed::at(action, payload).dispatch().await
 }
 
-async fn settled<P: Payload>(action: &'static str, payload: &P, result: laravel::Result<()>) -> laravel::Result<()> {
+async fn settled<P: Payload>(
+    action: &'static str,
+    payload: &P,
+    result: laravel::Result<()>,
+    attempt: &laravel::queue::Attempt,
+) -> laravel::Result<()> {
     let Err(error) = result else {
         return Ok(());
     };
@@ -136,7 +152,17 @@ async fn settled<P: Payload>(action: &'static str, payload: &P, result: laravel:
         ActionError::at(action, &error, payload, &secrets).dispatch().await,
         &secrets,
     );
-    Err(redacted(&error, &secrets))
+    Err(failed_job(&error, &secrets, attempt))
+}
+
+/// The typed, redacted error a failed job hands Laravel; a `fatal` one fails the job for good,
+/// without its remaining tries (ADR 0010 D5).
+fn failed_job(error: &laravel::Error, secrets: &Secrets, attempt: &laravel::queue::Attempt) -> laravel::Error {
+    let failure = JobFailure::of(error, secrets);
+    if failure.fatal {
+        attempt.fail(failure.clone().into_error());
+    }
+    failure.into_error()
 }
 
 /// Run one action on its own: validation, `run_if` and events, but no transaction.

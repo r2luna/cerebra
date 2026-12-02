@@ -4,6 +4,7 @@ use cerebra::SensitiveString;
 use cerebra::prelude::*;
 use serde::Serialize;
 
+use crate::actions::track_progress::{self, Tracked};
 use crate::actions::{create_user, send_welcome_email};
 
 /// What the sign-up form sends, and what the steps add to it.
@@ -19,6 +20,10 @@ pub struct RegisterUserPayload {
     /// Set by `create_user`.
     #[serde(default)]
     pub user_id: Option<i64>,
+    /// Written by the shared `track_progress` action.
+    #[serde(default)]
+    #[payload(get_mut = Tracked)]
+    pub progress: Option<String>,
 }
 
 /// Creates the user, then queues the welcome email, which is sent once the user is committed.
@@ -29,6 +34,10 @@ impl Workflow for RegisterUser {
     type Payload = RegisterUserPayload;
 
     fn steps() -> Steps<RegisterUserPayload> {
-        steps![create_user::create_user, send_welcome_email::send_welcome_email]
+        steps![
+            create_user::create_user,
+            track_progress::track_progress,
+            send_welcome_email::send_welcome_email
+        ]
     }
 }

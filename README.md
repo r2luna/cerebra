@@ -133,6 +133,79 @@ An action returns `()`, `Flow`, `Result<(), E>` or `Result<Flow, E>`. It reads t
 also generates a companion module, so `create_user::run(&mut payload)` runs the action on its
 own, with validation and events.
 
+#### One action, several payloads
+
+An action can serve workflows with different payload types. Write it against a trait, let each
+payload implement the trait from its fields with `#[payload(get = Trait)]` (a
+`fn <field>(&self) -> &T`) or `#[payload(get_mut = Trait)]` (a `fn <field>_mut(&mut self) ->
+&mut T`), and list the payloads the action serves:
+
+```rust
+use cerebra::prelude::*;
+use cerebra::SensitiveString;
+use serde::{Deserialize, Serialize};
+
+pub trait HasCard {
+    fn card(&self) -> &SensitiveString;
+    fn charge_id_mut(&mut self) -> &mut Option<i64>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, laravel::validation::Validate, cerebra::Payload)]
+pub struct Checkout {
+    pub email: String,
+    #[payload(get = HasCard)]
+    pub card: SensitiveString,
+    #[payload(get_mut = HasCard)]
+    pub charge_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, laravel::validation::Validate, cerebra::Payload)]
+pub struct Renewal {
+    pub plan: String,
+    #[payload(get = HasCard)]
+    pub card: SensitiveString,
+    #[payload(get_mut = HasCard)]
+    pub charge_id: Option<i64>,
+}
+
+#[cerebra::action(payloads = [Checkout, Renewal])]
+pub async fn charge_card(payload: &mut impl HasCard) -> laravel::Result<()> {
+    let _ = payload.card().expose();
+    *payload.charge_id_mut() = Some(42);
+    Ok(())
+}
+
+#[cerebra::workflow]
+pub struct CheckoutWorkflow;
+
+impl Workflow for CheckoutWorkflow {
+    type Payload = Checkout;
+
+    fn steps() -> Steps<Checkout> {
+        steps![charge_card]
+    }
+}
+
+#[cerebra::workflow]
+pub struct RenewWorkflow;
+
+impl Workflow for RenewWorkflow {
+    type Payload = Renewal;
+
+    fn steps() -> Steps<Renewal> {
+        steps![charge_card]
+    }
+}
+
+fn main() {}
+```
+
+The macro expands the action once per listed payload, as Laravel's jobs and workflows need
+concrete types: `charge_card::step()`, `charge_card::run(..)` and, for a queued action,
+`charge_card::dispatch(..)` pick the payload's expansion, and each payload gets its own job,
+`charge_card::CheckoutJob` and `charge_card::RenewalJob`. `cerebra:show` lists
+`charge_card<Checkout>` and `charge_card<Renewal>`.
+
 ### Workflows
 
 A workflow is a struct listing its steps:
@@ -297,6 +370,11 @@ fn main() {}
 - The job is `<action>::Job`, in the action's companion module, so it never clashes with a type
   of yours. Its default name is its path, such as `app::actions::send_welcome_email::Job`.
 - `#[cerebra::workflow(queued)]` queues a whole workflow with `MyWorkflow::dispatch(payload)`.
+- A failed job hands Laravel a `cerebra::JobFailure` (its status, redacted message, original
+  type name, and whether it was `cerebra::fatal`), which listeners can `downcast_ref`. A
+  `cerebra::fatal` error fails the job at once, without its remaining tries. `failed = hook`
+  on a queued action calls `async fn hook(payload: &P, failure: &cerebra::JobFailure)` once
+  the job fails for good.
 
 ### Durable workflows
 
@@ -384,6 +462,17 @@ fn main() {}
   in a debug build, a replay whose list differs fails with an error naming the first step that
   changed, and a release build logs it as a warning.
 - `workflow:retry` replays a failed run; if it fails again, `WorkflowError` is announced again.
+- A nested workflow's actions are steps of the durable run, named `<nested>/<action>`
+  (`#2` for a repeat), so each one is recorded, retried and keyed on its own; the nested
+  workflow keeps its own events, run ID and cancel. Its queued actions are steps too, as the
+  run's own are. Runs started before this keep running a nested workflow as one step.
+- Mark an error `cerebra::fatal(error)` to fail the step without another try, or
+  `cerebra::retry_after(10.minutes(), error)` to choose when it is tried again. Both survive
+  the redaction of an error that quotes a secret; Laravel's own `workflow::fatal` does too.
+- When after-commit work of a step failed, the run fails at its end with
+  `WorkflowError { committed: true }`. The work can't be redone by Cerebra: redo it by hand,
+  then `workflow:retry` the run, which acknowledges it and completes the run without running
+  any action again.
 
 ## Sensitive data
 
@@ -655,9 +744,10 @@ These are recorded, with their reasons, in [`docs/adr/`](docs/adr):
 - **Queued actions:** a queued workflow's job is still `<Workflow>Job`, next to the workflow;
   rotating `APP_KEY` changes debounce IDs; to keep a `sync` dispatch from discarding waiting
   debounced jobs, Cerebra repeats Laravel's private routing rule (ADR 0008).
-- **Durable workflows** (ADR 0005):
-  - nested workflows run as one step and aren't flattened;
-  - a step error that held a secret loses Laravel's `fatal` / `retry_after` marking;
+- **Durable workflows** (ADR 0005, ADR 0010):
+  - Laravel's own `workflow::retry_after` on an error that quotes a secret loses its time
+    (use `cerebra::retry_after`);
+  - a flattened nested workflow's actions each commit on their own, not in one transaction;
   - `run_if` runs on every replay, so it must be pure.
 - **Old input:** an invalid browser form gets the payload's non-sensitive fields as old input,
   not the raw form, and an application's `dont_flash` list doesn't apply to it (ADR 0006).

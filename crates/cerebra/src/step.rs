@@ -38,7 +38,25 @@ pub struct Step<P: 'static> {
     inline: Call<P>,
     run_if: Option<fn(&P) -> bool>,
     durable: Durable,
+    /// For a nested workflow: its steps and its queue, which a durable run flattens into its
+    /// own steps (ADR 0010 D1).
+    nested: Option<Nested<P>>,
 }
+
+/// A nested workflow's steps and queue.
+#[doc(hidden)]
+pub struct Nested<P: 'static> {
+    pub(crate) steps: fn() -> Steps<P>,
+    pub(crate) queue: Option<&'static str>,
+}
+
+impl<P> Clone for Nested<P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P> Copy for Nested<P> {}
 
 /// How a durable workflow runs a step: Laravel's retry, backoff and timeout options, and a
 /// queued action's delay (ADR 0005 D6). A plain workflow ignores them.
@@ -67,7 +85,16 @@ impl<P> Step<P> {
                 timeout: None,
                 delay: None,
             },
+            nested: None,
         }
+    }
+
+    /// A nested workflow's steps and queue, for a durable run to flatten (ADR 0010 D1).
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __flatten(mut self, steps: fn() -> Steps<P>, queue: Option<&'static str>) -> Self {
+        self.nested = Some(Nested { steps, queue });
+        self
     }
 
     /// A queued action: `call` queues it, `inline` runs it, in a durable workflow (ADR 0005 D5).
@@ -160,6 +187,10 @@ impl<P> Step<P> {
     pub(crate) const fn durable(&self) -> Durable {
         self.durable
     }
+
+    pub(crate) const fn nested(&self) -> Option<Nested<P>> {
+        self.nested
+    }
 }
 
 impl<P> Clone for Step<P> {
@@ -214,4 +245,25 @@ macro_rules! steps {
     ($($($segment:ident)::+ $(.run_if($predicate:expr))?),* $(,)?) => {
         ::std::vec![$($($segment)::+::step() $(.run_if($predicate))?),*]
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn none() -> Steps<()> {
+        Vec::new()
+    }
+
+    #[test]
+    fn a_nested_workflow_s_steps_are_kept_with_its_step() {
+        let nested = Nested::<()> {
+            steps: none,
+            queue: Some("mail"),
+        };
+        #[allow(clippy::clone_on_copy, reason = "the manual `Clone` impl is what is tested")]
+        let copy = nested.clone();
+        assert_eq!(copy.queue, Some("mail"));
+        assert!((copy.steps)().is_empty());
+    }
 }

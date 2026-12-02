@@ -186,7 +186,8 @@ Verified on a real `failed_jobs` row: none of its columns (`job_id`,
 `connection`, `queue`, `payload`, `error`) contains the secret, `payload` holds envelopes,
 and `error` is the redacted message (`a_failed_job_row_holds_no_secret`). A mutation check
 (returning the raw error) makes that test fail. The cost is that a job's `failed` hook sees
-`Redacted`, not the original error type.
+`Redacted`, not the original error type. *Since [ADR 0010](0010-v2-durable-payloads.md) D5,
+it sees a typed `cerebra::JobFailure`.*
 
 ## Consequences
 

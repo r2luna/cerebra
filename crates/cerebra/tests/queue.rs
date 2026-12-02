@@ -1348,3 +1348,201 @@ async fn an_inline_dispatch_gets_its_own_debounce_id(_app: Application) -> larav
     assert_ne!(ids[0], ids[1]);
     Ok(())
 }
+
+// ------------------------------------------------------------------ v2 batch 3: typed job failures (ADR 0010)
+
+/// Declines the card for good: `cerebra::fatal`, quoting the token.
+#[cerebra::action(queued, tries = 3, failed = declined_hook)]
+pub async fn charge_for_good(order: &Order) -> laravel::Result<()> {
+    laravel::db::query!("INSERT INTO attempts (action) VALUES ('charge')")
+        .insert()
+        .await?;
+    Err(cerebra::fatal(laravel::abort_with(
+        402,
+        format!("card {} declined", order.token.expose()),
+    )))
+}
+
+/// The `failed` hook: it receives the payload and the typed, redacted failure.
+pub async fn declined_hook(order: &Order, failure: &cerebra::JobFailure) -> laravel::Result<()> {
+    let line = format!(
+        "failed {} {} fatal={} {}",
+        failure.status,
+        failure.message,
+        failure.fatal,
+        failure.type_name.rsplit("::").next().unwrap_or_default()
+    );
+    deliver(&line, order).await
+}
+
+/// A hook that fails, quoting the token: Laravel reports its error, redacted.
+#[cerebra::action(queued, tries = 1, failed = leaky_hook)]
+pub async fn fails_then_leaks(_order: &Order) -> laravel::Result<()> {
+    Err(laravel::abort_with(500, "boom"))
+}
+
+pub async fn leaky_hook(order: &Order, _failure: &cerebra::JobFailure) -> laravel::Result<()> {
+    Err(laravel::abort_with(500, format!("hook saw {}", order.token.expose())))
+}
+
+/// ADR 0010 D5: the job hands Laravel a `cerebra::JobFailure` it can match on: the status, the
+/// redacted message, the original type and whether it was fatal.
+#[laravel::test(app = app)]
+async fn a_failed_job_hands_laravel_a_typed_failure(app: Application) {
+    let result = app
+        .job(leak::Job {
+            payload: cerebra::Stored(order()),
+            run: None,
+        })
+        .await;
+    let error = result.error().expect("the action fails");
+    let failure = error.downcast_ref::<cerebra::JobFailure>().expect("typed");
+    assert_eq!(failure.status, 500);
+    assert_eq!(failure.message, "leaked [redacted]");
+    assert!(!failure.fatal);
+    assert_eq!(
+        failure.type_name,
+        laravel::abort_with(500, "probe").type_name(),
+        "the original error's type"
+    );
+    assert_eq!(error.status().as_u16(), 500);
+}
+
+/// The card was declined: an error type of the application's.
+#[derive(Debug, thiserror::Error)]
+#[error("card {0} declined")]
+pub struct Declined(String);
+
+#[cerebra::action]
+pub async fn decline_card(order: &mut Order) -> laravel::Result<()> {
+    Err(cerebra::fatal(laravel::Error::new(
+        402,
+        Declined(order.token.expose().to_owned()),
+    )))
+}
+
+#[cerebra::workflow(queued)]
+pub struct Declining;
+
+impl Workflow for Declining {
+    type Payload = Order;
+
+    fn steps() -> Steps<Order> {
+        steps![decline_card]
+    }
+}
+
+/// Review m1: a dispatched workflow's failure is classified before it is redacted: it is
+/// `fatal`, and names the action's own error type.
+#[laravel::test(app = app)]
+async fn a_dispatched_workflow_keeps_fatal_and_the_type(app: Application) {
+    let result = app
+        .job(DecliningJob {
+            payload: cerebra::Stored(order()),
+        })
+        .await;
+    let error = result.error().expect("declined");
+    let failure = error.downcast_ref::<cerebra::JobFailure>().expect("typed");
+    assert!(failure.fatal);
+    assert_eq!(failure.type_name, std::any::type_name::<Declined>());
+    assert_eq!(failure.status, 402);
+    assert_eq!(failure.message, "card [redacted] declined");
+
+    // An invalid payload fails the job before the workflow runs, typed too.
+    let result = app
+        .job(DecliningJob {
+            payload: cerebra::Stored(Order {
+                email: "nope".into(),
+                ..order()
+            }),
+        })
+        .await;
+    let error = result.error().expect("invalid");
+    let failure = error.downcast_ref::<cerebra::JobFailure>().expect("typed");
+    assert_eq!(failure.status, 422);
+    assert!(!failure.fatal);
+}
+
+/// What a generic action needs of a payload.
+pub trait HasEmail {
+    fn email(&self) -> &String;
+}
+
+impl HasEmail for Order {
+    fn email(&self) -> &String {
+        &self.email
+    }
+}
+
+/// A queued action generic over its payload (ADR 0010 D4), with a generic `failed` hook.
+#[cerebra::action(queued, tries = 1, payloads = [Order], failed = generic_hook)]
+pub async fn fails_generically(_payload: &impl HasEmail) -> laravel::Result<()> {
+    Err(laravel::abort_with(409, "conflict"))
+}
+
+pub async fn generic_hook<P: HasEmail>(payload: &P, failure: &cerebra::JobFailure) -> laravel::Result<()> {
+    let line = format!("generic hook {} {}", failure.status, payload.email());
+    laravel::db::query!("INSERT INTO deliveries (action, email) VALUES ({line}, 'hook')")
+        .insert()
+        .await?;
+    Ok(())
+}
+
+/// Review test gap: a generic action's `failed` hook really runs, on a real worker.
+#[laravel::test(app = real)]
+async fn a_generic_failed_hook_runs(app: Application) -> laravel::Result<()> {
+    migrate(&app).await;
+    fails_generically::dispatch(order()).await?;
+    app.command("queue:work --stop-when-empty").await.assert_successful();
+    assert_eq!(deliveries().await?, ["generic hook 409 john@example.com"]);
+    assert_eq!(count("failed_jobs").await?, 1);
+    Ok(())
+}
+
+/// On a real worker, a `fatal` failure isn't retried despite `tries = 3`, and the action's
+/// `failed` hook receives the typed failure, redacted.
+#[laravel::test(app = real)]
+async fn a_fatal_failure_skips_the_retries_and_reaches_the_hook(app: Application) -> laravel::Result<()> {
+    migrate(&app).await;
+    charge_for_good::dispatch(order()).await?;
+    app.command("queue:work --stop-when-empty").await.assert_successful();
+    let attempts = laravel::db::query!("SELECT id FROM attempts").select().await?.len();
+    assert_eq!(attempts, 1, "fatal: no retry");
+    assert_eq!(count("failed_jobs").await?, 1);
+    let lines = deliveries().await?;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let probe = laravel::abort_with(402, "probe");
+    let type_name = probe.type_name().rsplit("::").next().unwrap_or_default();
+    assert_eq!(
+        lines[0],
+        format!("failed 402 card [redacted] declined fatal=true {type_name}"),
+        "the type name of the error `cerebra::fatal` wraps"
+    );
+    assert!(!lines[0].contains(SECRET));
+    let stored = laravel::db::query!("SELECT error FROM failed_jobs").select().await?[0].try_get::<String>("error")?;
+    assert!(
+        stored.contains("card [redacted] declined") && !stored.contains(SECRET),
+        "{stored}"
+    );
+    Ok(())
+}
+
+/// A failing hook's error is redacted before Laravel reports it: the worker still records the
+/// job as failed, and the error the hook path returns holds no secret.
+#[laravel::test(app = real)]
+async fn a_failing_hook_is_redacted(app: Application) -> laravel::Result<()> {
+    migrate(&app).await;
+    fails_then_leaks::dispatch(order()).await?;
+    app.command("queue:work --stop-when-empty").await.assert_successful();
+    assert_eq!(count("failed_jobs").await?, 1);
+
+    let failure = laravel::abort_with(500, "boom");
+    let error = cerebra::__private::failed_hook(&order(), &failure, |failure| async move {
+        assert_eq!(failure.message, "boom");
+        leaky_hook(&order(), &failure).await
+    })
+    .await
+    .expect_err("the hook fails");
+    assert_eq!(error.to_string(), "hook saw [redacted]");
+    Ok(())
+}

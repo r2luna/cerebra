@@ -1,0 +1,11 @@
+error: `failed` is an option of queued actions: add `queued`
+ --> tests/ui/action_failed_and_payloads.rs:7:19
+  |
+7 | #[cerebra::action(failed = on_failed)]
+  |                   ^^^^^^
+
+error: `payloads` lists the payload types, such as `payloads = [Checkout, Renewal]`
+  --> tests/ui/action_failed_and_payloads.rs:10:38
+   |
+10 | #[cerebra::action(queued, payloads = Order)]
+   |                                      ^^^^^

@@ -20,6 +20,10 @@ It's a port of the *model*, not a line-by-line translation.
   module scanner (`console/modules.rs`) for `#[path]` and inline modules, the `cerebra:run`
   model picker (`#[payload(model = ..)]`), why `SensitiveString` keeps its bindings, and
   nested payload secrets.
+  `0010-v2-durable-payloads.md` records v2 batch 3: flattened nested durable workflows (and how
+  older runs keep their layout), `cerebra::fatal`/`retry_after` through redaction, the
+  `cerebra:follow-ups` acknowledgement, payload reuse (`payloads = [..]`, `#[payload(get = ..)]`)
+  and `cerebra::JobFailure`.
   `0003-core-runtime.md` records the sync runtime's decisions (validation, cancel, events,
   run context, `Inject<T>` parameters, coverage policy). `0002-sensitive.md` records
   sensitive data: the types, keys, redaction and the encrypted `Stored<T>` form.

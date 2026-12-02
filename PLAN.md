@@ -406,7 +406,7 @@ Application::configure()
 
 ### Next steps / v2
 
-Everything deferred or recorded as a known limitation in ADRs 0001–0009, and the decisions
+Everything deferred or recorded as a known limitation in ADRs 0001–0010, and the decisions
 still open.
 
 **Done in v2, batch 1 (ADR 0008)**
@@ -425,6 +425,24 @@ still open.
   differing step; a release build warns (D3).
 - ~~`workflow:retry` doesn't re-announce a second failure as `WorkflowError`~~: `cerebra:failure` (renamed from `cerebra:failed`)
   is recorded as failed, so a retry deletes it (D4).
+
+**Done in v2, batch 3 (ADR 0010)**
+
+- ~~Flatten nested workflows into the outer run's steps (ADR 0005 D8)~~: a durable run's nested
+  workflow actions are steps named `<nested>/<action>`, each recorded, retried and keyed on its
+  own, with the nested workflow's events, run ID and cancel kept; runs started before keep the
+  one-step layout, detected from their recorded step list (D1).
+- ~~A step error that held a secret loses `fatal` / `retry_after`~~: `cerebra::fatal` and
+  `cerebra::retry_after` survive redaction, and so does Laravel's own `fatal` (recognised by its
+  type name); Laravel's own `retry_after` keeps only "retry" (D2).
+- ~~An after-commit failure ... `workflow:retry` can't get past it~~: `workflow:retry` acknowledges
+  the lost follow-up work, recorded by the `cerebra:follow-ups` step, and completes the run (D3).
+- ~~Payload reuse across workflows (§7.4)~~: `#[payload(get = Trait)]` / `#[payload(get_mut = Trait)]`
+  accessors, and `#[cerebra::action(payloads = [A, B])]` on an action generic over its payload,
+  expanded per payload with a `Payloads` trait in the companion module (D4).
+- ~~A queued job's `failed` hook sees the redacted error, not the original type~~: a typed
+  `cerebra::JobFailure` (status, redacted message, type name, fatal), a `failed = hook` action
+  option, and `cerebra::fatal` failing a job without its remaining tries (D5).
 
 **Done in v2, batch 2 (ADR 0009)**
 
@@ -456,17 +474,14 @@ still open.
 - Cerebra repeats Laravel's private routing rule so a `sync` dispatch doesn't claim a waiting
   debounced job's ID (ADR 0008 D1); report upstream that `send` should check `runs_inline`
   before `debounce::claim`.
-- A queued job's `failed` hook sees the redacted error, not the original type (ADR 0004 D7).
 - Brain's event `meta` timestamps aren't ported; timestamps come from `tracing` (ADR 0003).
-- Payload reuse across workflows: accessor-trait derives (§7.4).
 - Actions as structs with `impl Action`, closer to Brain's classes (§7.2).
 
 **Durable workflows (ADR 0005)**
 
-- Flatten nested workflows into the outer run's steps (D8).
-- A step error that held a secret loses `fatal` / `retry_after`.
-- An after-commit failure fails the run only at its end, and `workflow:retry` can't get past
-  it.
+- Laravel's own `workflow::retry_after` on an error that quotes a secret loses its time
+  (ADR 0010 D2); a public accessor upstream would fix it.
+- A flattened nested workflow commits per action, not in one transaction (ADR 0010 D1).
 - `run_if` runs on every replay, so it must stay pure and cheap.
 - A changed step list only warns in release builds (ADR 0008 D3); decide whether it should
   fail there too.
