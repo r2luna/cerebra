@@ -1,0 +1,5 @@
+error: a queued action takes its payload as `&Payload`: it runs later, in a worker, on its own copy
+ --> tests/ui/queued_action_mut_payload.rs:6:21
+  |
+6 | pub async fn notify(_order: &mut Order) {}
+  |                     ^^^^^^^^^^^^^^^^^^

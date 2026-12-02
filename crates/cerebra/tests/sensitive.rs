@@ -61,7 +61,16 @@ fn sign_up() -> SignUp {
 /// Fails if any secret of [`sign_up`] or [`checkout`] appears in `text`.
 #[track_caller]
 fn assert_hidden(text: &str) {
-    for secret in [PASSWORD, CARD, "new_password", "hunter22", "backup-code-1", "4242"] {
+    // Secrets that can't occur by chance in a UUID (hex) or a timestamp: a short one such as
+    // `4242` once matched a run ID and failed this check about once in 40 runs.
+    for secret in [
+        PASSWORD,
+        CARD,
+        "new_password",
+        "hunter22",
+        "backup-code-1",
+        "vault-pin-zz",
+    ] {
         assert!(!text.contains(secret), "`{secret}` leaked: {text}");
     }
 }
@@ -178,7 +187,7 @@ fn vault() -> Vault {
             name: "John".into(),
             password: "hunter22".into(),
         }),
-        codes: Sensitive::new(vec!["backup-code-1".into(), "4242".into()]),
+        codes: Sensitive::new(vec!["backup-code-1".into(), "vault-pin-zz".into()]),
     }
 }
 
@@ -491,7 +500,7 @@ fn redaction_replaces_nested_secrets_longest_first() {
 #[laravel::test(app = common::create)]
 async fn secrets_nested_in_a_sensitive_value(_app: Application) -> serde_json::Result<()> {
     assert_eq!(
-        cerebra::redact("John: hunter22, codes backup-code-1 and 4242", &vault()),
+        cerebra::redact("John: hunter22, codes backup-code-1 and vault-pin-zz", &vault()),
         "[redacted]: [redacted], codes [redacted] and [redacted]"
     );
     let json = serde_json::to_string(&Stored(vault()))?;

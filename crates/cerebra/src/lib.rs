@@ -70,6 +70,7 @@ mod workflow;
 pub use cerebra_macros::{Payload, action, query, workflow};
 pub use error::Error;
 pub use flow::{Flow, IntoFlow};
+pub use laravel::queue::JobId;
 pub use payload::Payload;
 pub use provider::CerebraServiceProvider;
 pub use resolve::Resolve;
@@ -117,5 +118,71 @@ pub mod __private {
     /// See the generated `run` function.
     pub async fn run_action<P: crate::Payload>(step: crate::Step<P>, payload: &mut P) -> laravel::Result<crate::Flow> {
         crate::runner::run_action(step, payload).await
+    }
+
+    pub use crate::run::{defer, fallback_queue};
+    pub use laravel::queue::JobId;
+
+    /// Queue one action on its own.
+    ///
+    /// # Errors
+    ///
+    /// See the generated `dispatch` function.
+    pub async fn dispatch_action<P: crate::Payload, F: Future<Output = laravel::Result<JobId>>>(
+        step: crate::Step<P>,
+        payload: &P,
+        send: F,
+    ) -> laravel::Result<Option<JobId>> {
+        crate::runner::dispatch_action(step, payload, send).await
+    }
+
+    /// Emit `ActionQueued`.
+    ///
+    /// # Errors
+    ///
+    /// A listener's error.
+    pub async fn queued<P: crate::Payload>(
+        action: &'static str,
+        payload: &P,
+        queue: Option<&'static str>,
+    ) -> laravel::Result<()> {
+        crate::runner::queued(action, payload, queue).await
+    }
+
+    /// Run a queued action in a worker.
+    ///
+    /// # Errors
+    ///
+    /// The action's error, redacted.
+    pub async fn run_queued<P: crate::Payload, F: Future<Output = laravel::Result<crate::Flow>>>(
+        action: &'static str,
+        payload: &P,
+        origin: Option<crate::CurrentRun>,
+        work: F,
+    ) -> laravel::Result<()> {
+        crate::runner::run_queued(action, payload, origin, work).await
+    }
+
+    /// Validate and queue a whole workflow.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidPayload`, or the queue's error.
+    pub async fn dispatch_workflow<W, F, Sent>(payload: W::Payload, send: F) -> laravel::Result<JobId>
+    where
+        W: crate::Workflow,
+        F: FnOnce(W::Payload) -> Sent,
+        Sent: Future<Output = laravel::Result<JobId>>,
+    {
+        crate::runner::dispatch_workflow::<W, F, Sent>(payload, send).await
+    }
+
+    /// Run a dispatched workflow in a worker.
+    ///
+    /// # Errors
+    ///
+    /// The run's error, redacted.
+    pub async fn run_dispatched<W: crate::Workflow>(payload: W::Payload) -> laravel::Result<()> {
+        crate::runner::run_dispatched::<W>(payload).await
     }
 }

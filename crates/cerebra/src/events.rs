@@ -105,6 +105,44 @@ action_events! {
     ActionCancelled,
 }
 
+/// A queued action was handed to the queue (ADR 0004).
+///
+/// Inside a workflow's transaction the job is sent when the transaction commits and dropped if
+/// it rolls back, so this event means "queued", not "sent". The action's `ActionProcessing`,
+/// `ActionProcessed` or `ActionError` follow when a worker runs it, as part of the same run.
+#[derive(Debug, Clone, Event)]
+#[event(at_dispatch)]
+pub struct ActionQueued {
+    /// The action's name.
+    pub action: &'static str,
+    /// The workflow that queued it, or `None` for `<action>::dispatch` outside a workflow.
+    pub workflow: Option<String>,
+    /// That workflow's run ID.
+    pub run_id: Option<Uuid>,
+    /// The payload when it was queued, with sensitive values shown as `[redacted]`.
+    pub payload: Value,
+    /// The queue it was sent to, or `None` for the connection's default queue.
+    pub queue: Option<&'static str>,
+}
+
+impl ActionQueued {
+    pub(crate) fn at<P: Payload>(action: &'static str, payload: &P, queue: Option<&'static str>) -> Self {
+        let ActionSkipped {
+            action,
+            workflow,
+            run_id,
+            payload,
+        } = ActionSkipped::at(action, payload);
+        Self {
+            action,
+            workflow,
+            run_id,
+            payload,
+            queue,
+        }
+    }
+}
+
 /// An action or nested workflow failed, or one of its event listeners did.
 ///
 /// Like [`WorkflowError`], its message is redacted with the payload's sensitive values.

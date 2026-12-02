@@ -19,6 +19,8 @@ pub struct ActionInfo {
     pub sensitive: fn() -> &'static [&'static str],
     /// Whether the action declares `run_if`.
     pub conditional: bool,
+    /// For a queued action, its job's name and its own queue, if any (ADR 0004).
+    pub queued: Option<QueuedInfo>,
     /// The types of the parameters it resolves from the application.
     pub services: &'static [&'static str],
 }
@@ -36,6 +38,19 @@ pub struct WorkflowInfo {
     pub sensitive: fn() -> &'static [&'static str],
     /// Its steps, in order.
     pub steps: fn() -> Vec<StepInfo>,
+    /// Its queue, the fallback for its queued actions.
+    pub queue: Option<&'static str>,
+    /// With `#[cerebra::workflow(queued)]`, the name of the job `dispatch` sends.
+    pub job: Option<&'static str>,
+}
+
+/// How a queued action is queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueuedInfo {
+    /// The job's name, which the queue stores and the worker finds it by.
+    pub job: &'static str,
+    /// The action's own queue; without one, the workflow's queue is used.
+    pub queue: Option<&'static str>,
 }
 
 /// A `#[cerebra::query]` function.

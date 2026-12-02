@@ -18,6 +18,8 @@ pub type Steps<P> = Vec<Step<P>>;
 pub enum StepKind {
     /// A `#[cerebra::action]` function.
     Action,
+    /// A `#[cerebra::action(queued)]` function: the step queues it (ADR 0004).
+    Queued,
     /// A `#[cerebra::workflow]` run as a step of another workflow.
     Workflow,
 }

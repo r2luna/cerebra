@@ -49,6 +49,17 @@ pub(crate) enum Token {
 
 thread_local! {
     static TOKEN: Cell<Option<Token>> = const { Cell::new(None) };
+
+    /// Why Cerebra's own deserializer last refused a sensitive value: a fixed, known-safe text,
+    /// which `Stored` may report instead of an error whose text it can't trust.
+    static REFUSED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Refuse a sensitive value for `reason`, a fixed text that never contains the value.
+fn refused<E: serde::de::Error>(reason: String) -> E {
+    let error = E::custom(&reason);
+    REFUSED.set(Some(reason));
+    error
 }
 
 /// Run `work` with `token` waiting for the first wrapper it calls; it never outlives `work`.
@@ -245,9 +256,10 @@ impl<T: Serialize + ?Sized> Serialize for Hidden<'_, T> {
 
 fn deserialize_secret<'de, T: DeserializeOwned, D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error> {
     // Errors never quote the input: a type mismatch would otherwise print the secret.
-    let value = Value::deserialize(deserializer).map_err(|_| D::Error::custom("a sensitive value isn't valid JSON"))?;
-    let plain = restored(value).map_err(D::Error::custom)?;
-    T::deserialize(plain).map_err(|_| D::Error::custom("a sensitive value doesn't match its type"))
+    let value =
+        Value::deserialize(deserializer).map_err(|_| refused("a sensitive value isn't valid JSON".to_owned()))?;
+    let plain = restored(value).map_err(refused)?;
+    T::deserialize(plain).map_err(|_| refused("a sensitive value doesn't match its type".to_owned()))
 }
 
 /// The plain JSON of a sensitive value as received: an envelope is decrypted and its contents
@@ -339,9 +351,24 @@ impl<T: Serialize> Serialize for StoredInner<'_, T> {
     }
 }
 
+/// Restoring a stored payload decrypts its sensitive values first, so the payload's own
+/// deserializer may see, and quote, a real value in its error. Laravel stores that error with
+/// the failed job, so it is replaced: only the type is named (ADR 0004 D7).
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Stored<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        T::deserialize(deserializer).map(Self)
+        REFUSED.set(None);
+        T::deserialize(deserializer)
+            .map(Self)
+            .map_err(|_| D::Error::custom(unrestorable(std::any::type_name::<T>())))
+    }
+}
+
+/// Why a stored `ty` couldn't be restored: Cerebra's own refusal if there was one, which is
+/// known to be safe, and never the text of an error raised by the payload's own code.
+fn unrestorable(ty: &str) -> String {
+    match REFUSED.take() {
+        Some(reason) => format!("a stored `{ty}` couldn't be restored: {reason}"),
+        None => format!("a stored `{ty}` couldn't be restored"),
     }
 }
 

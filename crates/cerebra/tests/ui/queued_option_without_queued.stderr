@@ -1,0 +1,5 @@
+error: `delay` is an option of queued actions: add `queued`
+ --> tests/ui/queued_option_without_queued.rs:4:19
+  |
+4 | #[cerebra::action(delay = 10.minutes())]
+  |                   ^^^^^

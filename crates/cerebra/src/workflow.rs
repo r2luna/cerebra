@@ -48,4 +48,8 @@ pub trait Workflow: Named + 'static {
 pub trait Named {
     /// The workflow's name: its module path, or `#[cerebra::workflow(name = "..")]`.
     const NAME: &'static str;
+
+    /// `#[cerebra::workflow(queue = "..")]`: the queue of `dispatch`, and of its queued
+    /// actions that have no queue of their own.
+    const QUEUE: Option<&'static str>;
 }

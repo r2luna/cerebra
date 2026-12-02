@@ -3,11 +3,15 @@
 use laravel::db::AfterCommitError;
 use laravel::validation::{InvalidInput, ValidationError};
 
+use std::future::Future;
+
+use laravel::queue::JobId;
+
 use crate::events::{
-    ActionCancelled, ActionError, ActionProcessed, ActionProcessing, ActionSkipped, WorkflowError, WorkflowProcessed,
-    WorkflowProcessing,
+    ActionCancelled, ActionError, ActionProcessed, ActionProcessing, ActionQueued, ActionSkipped, WorkflowError,
+    WorkflowProcessed, WorkflowProcessing,
 };
-use crate::run::{Scope, remember, seen};
+use crate::run::{CurrentRun, Pending, Scope, remember, resume, seen};
 use crate::sensitive::Secrets;
 use crate::step::BoxFuture;
 use crate::{Error, Flow, Payload, Step, StepKind, Workflow};
@@ -15,16 +19,107 @@ use crate::{Error, Flow, Payload, Step, StepKind, Workflow};
 /// Run `W` now: validate the payload, then run every step in one database transaction.
 pub(crate) async fn run_workflow<W: Workflow>(mut payload: W::Payload) -> laravel::Result<W::Payload> {
     validate(W::NAME, &payload).await?;
-    scoped(W::NAME, &W::steps(), &mut payload).await?;
+    scoped(W::NAME, W::QUEUE, &W::steps(), &mut payload)
+        .await
+        .map_err(Failure::original)?;
     Ok(payload)
 }
 
 /// `W` as a step of another workflow: its own run, a savepoint, and a local cancel scope.
 pub(crate) fn nested<W: Workflow>(payload: &mut W::Payload) -> BoxFuture<'_, laravel::Result<Flow>> {
     Box::pin(async move {
-        scoped(W::NAME, &W::steps(), payload).await?;
+        scoped(W::NAME, W::QUEUE, &W::steps(), payload)
+            .await
+            .map_err(Failure::original)?;
         Ok(Flow::Continue)
     })
+}
+
+/// `W` run by a queue worker, from `W::dispatch`: like [`run_workflow`], but the error handed
+/// to Laravel is redacted with every secret the run saw, since Laravel stores it in
+/// `failed_jobs` (ADR 0002 D7, ADR 0004).
+pub(crate) async fn run_dispatched<W: Workflow>(mut payload: W::Payload) -> laravel::Result<()> {
+    // A rule that couldn't run in the worker (`Failed`) may quote the payload: Laravel would
+    // store it, so it is redacted like the run's own errors.
+    validate(W::NAME, &payload)
+        .await
+        .map_err(|error| redacted(&error, &payload.__secrets()))?;
+    scoped(W::NAME, W::QUEUE, &W::steps(), &mut payload)
+        .await
+        .map_err(Failure::redacted)
+}
+
+/// Validate `payload` and queue `W` as one job, which `send` builds and sends.
+pub(crate) async fn dispatch_workflow<W, F, Sent>(payload: W::Payload, send: F) -> laravel::Result<JobId>
+where
+    W: Workflow,
+    F: FnOnce(W::Payload) -> Sent,
+    Sent: Future<Output = laravel::Result<JobId>>,
+{
+    validate(W::NAME, &payload).await?;
+    send(payload).await
+}
+
+/// Queue one action on its own, from `<action>::dispatch`: validation and `run_if` first, as
+/// Brain's `Action::dispatch` does; `None` when `run_if` skipped it.
+pub(crate) async fn dispatch_action<P: Payload, F: Future<Output = laravel::Result<JobId>>>(
+    step: Step<P>,
+    payload: &P,
+    send: F,
+) -> laravel::Result<Option<JobId>> {
+    validate(step.name(), payload).await?;
+    if step.should_skip(payload) {
+        ActionSkipped::at(step.name(), payload).dispatch().await?;
+        return Ok(None);
+    }
+    send.await.map(Some)
+}
+
+/// An action was handed to the queue (sent when the transaction commits, if one is open).
+pub(crate) async fn queued<P: Payload>(
+    action: &'static str,
+    payload: &P,
+    queue: Option<&'static str>,
+) -> laravel::Result<()> {
+    ActionQueued::at(action, payload, queue).dispatch().await
+}
+
+/// A queued action, run by a worker: as part of the run that dispatched it, with its
+/// execution events, and with a redacted error for Laravel (ADR 0004). A `Flow::Cancel` is
+/// ignored: the workflow that queued the action has already moved on.
+pub(crate) async fn run_queued<P: Payload, F: Future<Output = laravel::Result<Flow>>>(
+    action: &'static str,
+    payload: &P,
+    origin: Option<CurrentRun>,
+    work: F,
+) -> laravel::Result<()> {
+    resume(origin, async {
+        let result = executed(action, payload, work).await;
+        settled(action, payload, result).await
+    })
+    .await
+}
+
+async fn executed<P: Payload, F: Future<Output = laravel::Result<Flow>>>(
+    action: &'static str,
+    payload: &P,
+    work: F,
+) -> laravel::Result<()> {
+    ActionProcessing::at(action, payload).dispatch().await?;
+    work.await?;
+    ActionProcessed::at(action, payload).dispatch().await
+}
+
+async fn settled<P: Payload>(action: &'static str, payload: &P, result: laravel::Result<()>) -> laravel::Result<()> {
+    let Err(error) = result else {
+        return Ok(());
+    };
+    let secrets = payload.__secrets();
+    report(
+        ActionError::at(action, &error, payload, &secrets).dispatch().await,
+        &secrets,
+    );
+    Err(redacted(&error, &secrets))
 }
 
 /// Run one action on its own: validation, `run_if` and events, but no transaction.
@@ -78,18 +173,49 @@ fn scrubbed(errors: &InvalidInput, secrets: &Secrets) -> InvalidInput {
     }
 }
 
-async fn scoped<P: Payload>(workflow: &'static str, steps: &[Step<P>], payload: &mut P) -> laravel::Result<()> {
-    let scope = Scope::new(workflow);
+/// A run's error, with every secret the run saw, so a caller that hands it to Laravel can
+/// redact it after the run has ended.
+pub(crate) struct Failure {
+    error: laravel::Error,
+    secrets: Secrets,
+}
+
+impl Failure {
+    #[allow(clippy::needless_pass_by_value, reason = "used as `map_err(Failure::original)`")]
+    fn original(self) -> laravel::Error {
+        self.error
+    }
+
+    #[allow(clippy::needless_pass_by_value, reason = "used as `map_err(Failure::redacted)`")]
+    fn redacted(self) -> laravel::Error {
+        redacted(&self.error, &self.secrets)
+    }
+}
+
+async fn scoped<P: Payload>(
+    workflow: &'static str,
+    queue: Option<&'static str>,
+    steps: &[Step<P>],
+    payload: &mut P,
+) -> Result<(), Failure> {
+    let scope = Scope::new(workflow, queue);
     let initial = payload.__secrets();
     // Futures are lazy: the transaction starts when `drive` awaits it, after `WorkflowProcessing`.
     // Each step records the secrets it sees; the body records the final ones, so `WorkflowError`
     // is redacted with every value the payload held during the run.
+    let scope_ref = &scope;
     let transaction = Box::pin(laravel::db::transaction(async |_| {
         let result = execute(steps, payload).await;
         remember(&payload.__secrets());
-        result
+        result?;
+        release(scope_ref.take_outbox()).await
     }));
-    scope.enter(drive(&scope, &initial, transaction)).await
+    let run = async {
+        drive(&scope, &initial, transaction)
+            .await
+            .map_err(|error| Failure { error, secrets: seen() })
+    };
+    scope.enter(run).await
 }
 
 /// The run's lifecycle around its transaction. Not generic, so one copy serves every payload
@@ -210,6 +336,54 @@ fn report(dispatched: laravel::Result<()>, secrets: &Secrets) {
         laravel::report(laravel::Error::new(error.status(), ListenerFailed(message)));
     }
 }
+
+/// Push the root run's queued jobs once its transaction commits, in one after-commit callback
+/// that attempts every job: Laravel stops a transaction's callbacks at the first failure, so
+/// one callback per job would let one failure discard the others (ADR 0004 D4). A rollback
+/// drops the callback, and with it every job.
+async fn release(jobs: Vec<Pending>) -> laravel::Result<()> {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    laravel::db::after_commit(move || flush(jobs)).await
+}
+
+async fn flush(jobs: Vec<Pending>) -> laravel::Result<()> {
+    let mut failures = Vec::new();
+    for job in jobs {
+        if let Err(error) = job().await {
+            failures.push(error);
+        }
+    }
+    let Some(first) = failures.first() else {
+        return Ok(());
+    };
+    let messages: Vec<String> = failures.iter().map(ToString::to_string).collect();
+    Err(laravel::Error::new(
+        first.status(),
+        QueueFailures(format!(
+            "{} of the queued jobs failed: {}",
+            failures.len(),
+            messages.join("; ")
+        )),
+    ))
+}
+
+/// The queued jobs of a run that couldn't be pushed or failed when run inline.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct QueueFailures(String);
+
+/// `error` as Cerebra hands it to Laravel's queue or workflow engine, which store it: its
+/// status and its message redacted with `secrets`, without its causes (ADR 0002 D7).
+fn redacted(error: &laravel::Error, secrets: &Secrets) -> laravel::Error {
+    laravel::Error::new(error.status(), Redacted(secrets.redact(&error.to_string())))
+}
+
+/// An error Cerebra hands to Laravel: its redacted message only.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Redacted(String);
 
 /// A listener's error, as Cerebra reports it: its redacted message only.
 #[derive(Debug, thiserror::Error)]

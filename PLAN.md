@@ -51,16 +51,16 @@ workflows, validation, logging, testing, configuration, development):
 | `@property-read` docblock key checks | Struct fields (enforced by the compiler) + `#[validate]` | "Expected keys" become compile-time guarantees |
 | `rules()` → Laravel Validator | `#[derive(Validate, cerebra::Payload)]` on the payload, `#[validate(...)]` on fields | Runs once before the first step (and before a standalone action); `Invalid` → `cerebra::Error::InvalidPayload` (422), `Failed` passes through (ADR 0003 D2) |
 | `runIf()` | `#[cerebra::action(run_if = fn_name)]` or `.run_if(...)` in the step list | `fn(&P) -> bool`; emits `ActionSkipped`; also honoured by standalone `run` (ADR 0003 D5) |
-| `runIn()` | `#[cerebra::action(queued, delay = 10.minutes())]` | Uses the job's `.delay()` |
-| `implements ShouldQueue` | `#[cerebra::action(queued)]` | Macro generates a `Queueable` job wrapper |
-| `#[OnQueue('x')]` | `queue = "x"` attribute argument on action/workflow | |
+| `runIn()` | `#[cerebra::action(queued, delay = 10.minutes())]` | `PendingDispatch::delay` at every dispatch (ADR 0004 D3) |
+| `implements ShouldQueue` | `#[cerebra::action(queued)]` | A concrete `<Name>Job { payload: Stored<P>, run }` per action; takes `&P`; `name = "…"` for a stable job name (ADR 0004 D1) |
+| `#[OnQueue('x')]` | `queue = "x"` attribute argument on action/workflow | Action queue, else the running workflow's (nested: its own), else default (ADR 0004 D2) |
 | `cancelWorkflow()` | Return `Ok(Flow::Cancel)` (vs `Ok(Flow::Continue)`) | Explicit return value, no magic flag on the payload |
 | `class Workflow` + `$actions` | `#[cerebra::workflow]` struct implementing `Workflow { type Payload; fn steps() }` | |
 | `addAction()` | `Steps::push(...)` builder | |
 | Sub-workflows in `$actions` | A workflow is itself a `Step<P>` | Cancel scope stays local, as in PHP |
 | `DB::beginTransaction` / `rollBack` | `db::transaction(async \|tx\| …)` | Queued actions dispatched inside it go out only after commit (built into Laravel Rust) |
 | `$chain = true` (Bus chain) | Run on a Laravel Rust **durable workflow** (`run.step(...)` per action) | Upgrade: retries, idempotency keys, resumability. `#[workflow]` can't be generic, so the macro emits a concrete `<Name>Durable` wrapper that calls a generic driver; each step records the whole payload as `Stored<P>` (encrypted, restorable; ADR 0001 Q5, ADR 0002 D5) |
-| `Workflow::run()` / `::dispatch()` | `RegisterUser::run(payload).await?` / `.dispatch().await?` | |
+| `Workflow::run()` / `::dispatch()` | `RegisterUser::run(payload).await?` / `RegisterUser::dispatch(payload).await?` | `dispatch` needs `#[cerebra::workflow(queued)]` (ADR 0004 D5) |
 | `abstract class Query` | `#[cerebra::query] pub async fn` | Leaves the function unchanged and registers it for `cerebra:show`; `Query::run(...)` is a plain call |
 | `#[Sensitive('a','b')]` + `SensitiveValue` | `SensitiveString` (validatable) / `Sensitive<T>` + `#[sensitive]` field attribute | Redacting `Debug` / `Display` / `Serialize`; encrypted only inside `cerebra::Stored<T>`, which queued and durable payloads use. Keys live on the payload type, so actions and nested workflows inherit them (ADR 0002) |
 | `SensitiveValue::redact($msg)` | `cerebra::redact(&message, &payload)`, used for the `message` of `ActionError`/`WorkflowError` | Longest secret first; action events carry a redacted payload `snapshot` (ADR 0002 D4, D6) |
@@ -303,7 +303,7 @@ Application::configure()
   `f2871b4` and `314e947`. Add a test that `{:?}` of every event never
   contains the secret.
 
-### Phase 3: Queues
+### Phase 3: Queues — **done, see ADR 0004**
 - Generated jobs hold `Stored<P>` and redact the error they return to Laravel's worker
   (ADR 0002 D5, D7).
 - `#[cerebra::action(queued, queue, delay, tries, backoff)]` generates a
@@ -313,6 +313,21 @@ Application::configure()
 - `RegisterUserWorkflow::dispatch(payload)` sends the whole workflow as a job.
 - Tests use `queue::fake()`. They assert that dispatch happens after commit and
   that nothing is dispatched on rollback.
+- **Result (2026-12-01):**
+  - Queued actions become concrete jobs carrying `Stored<P>` and the dispatching run.
+    `queue`, `delay`, `tries`, `backoff` and `name` options; the workflow-queue fallback;
+    `run_if` and validation before dispatch.
+  - `#[cerebra::workflow(queued)]` adds `dispatch`. `ActionQueued` fires at dispatch, and
+    execution events fire in the worker. Errors handed to Laravel are redacted.
+  - Verified on real root transactions, real `queue:work`, and a real `failed_jobs` row.
+    22 tests plus 3 `trybuild` cases.
+  - **Review (2026-12-01):** the independent review asked for fixes first; all three
+    blockers, three majors and the minor are fixed, with none rejected:
+    - worker-side validation, service and restore errors are redacted;
+    - `run()` runs a queued action inline, and `ActionQueued` fires before the push;
+    - a single after-commit outbox per root run attempts every job.
+
+    Every fixed guarantee is shown by a sabotage that makes its test fail. 32 queue tests.
 
 ### Phase 4: Chained and durable workflows
 - `#[cerebra::workflow(durable)]` (replaces `$chain = true`). Each action becomes

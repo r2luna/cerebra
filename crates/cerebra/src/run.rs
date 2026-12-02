@@ -7,8 +7,17 @@ use uuid::Uuid;
 
 tokio::task_local! {
     /// The run whose future is being polled. Scoped to that future, so it never leaks into
-    /// sibling work in the same request, and disappears when the future is dropped.
-    static CURRENT: CurrentRun;
+    /// sibling work in the same request, and disappears when the future is dropped. A queued
+    /// action resumes the run that dispatched it (ADR 0004).
+    static CURRENT: Option<CurrentRun>;
+
+    /// The queue of the workflow running now: queued actions without a queue of their own
+    /// use it, Brain's `dispatchQueued` rule (ADR 0004).
+    static FALLBACK: Option<&'static str>;
+
+    /// The jobs the root run's queued steps produced, pushed together once it commits, so one
+    /// failing push can't discard the others (ADR 0004 D4). Shared with nested runs.
+    static OUTBOX: Arc<Mutex<Vec<Pending>>>;
 
     /// Every sensitive value the run has seen so far, before and after each step, shared with
     /// nested runs: error messages are redacted with all of them (ADR 0002 D6).
@@ -16,6 +25,18 @@ tokio::task_local! {
 }
 
 use crate::sensitive::Secrets;
+use crate::step::BoxFuture;
+
+/// A job waiting for the root run's commit: pushing it returns its `JobId`.
+#[doc(hidden)]
+pub type Pending = Box<dyn FnOnce() -> BoxFuture<'static, laravel::Result<laravel::queue::JobId>> + Send>;
+
+/// Put `job` in the root run's outbox. A queued step only runs inside a workflow, whose root
+/// run created the outbox.
+#[doc(hidden)]
+pub fn defer(job: Pending) {
+    OUTBOX.with(|outbox| outbox.lock().unwrap_or_else(PoisonError::into_inner).push(job));
+}
 
 /// Add `secrets` to the current run's, if a run is active.
 pub(crate) fn remember(secrets: &Secrets) {
@@ -49,7 +70,19 @@ pub struct CurrentRun {
 /// Returns `None`, without panicking, outside any application.
 #[must_use]
 pub fn current_run() -> Option<CurrentRun> {
-    CURRENT.try_with(Clone::clone).ok()
+    CURRENT.try_with(Clone::clone).ok().flatten()
+}
+
+/// The queue of the workflow running now, if it has one.
+#[doc(hidden)]
+#[must_use]
+pub fn fallback_queue() -> Option<&'static str> {
+    FALLBACK.try_with(|queue| *queue).ok().flatten()
+}
+
+/// Run `work` as part of `origin`, the run that dispatched it, if any.
+pub(crate) async fn resume<F: Future>(origin: Option<CurrentRun>, work: F) -> F::Output {
+    CURRENT.scope(origin, work).await
 }
 
 /// One run: its identity, and the run it is nested in, if any.
@@ -57,16 +90,34 @@ pub(crate) struct Scope {
     pub(crate) workflow: &'static str,
     pub(crate) run_id: Uuid,
     pub(crate) parent: Option<Uuid>,
+    queue: Option<&'static str>,
     seen: Arc<Mutex<Secrets>>,
+    /// The root run's outbox: its own for a root run, its root's for a nested one.
+    outbox: Arc<Mutex<Vec<Pending>>>,
+    /// Whether this run owns the outbox and flushes it after its commit.
+    root: bool,
 }
 
 impl Scope {
-    pub(crate) fn new(workflow: &'static str) -> Self {
+    pub(crate) fn new(workflow: &'static str, queue: Option<&'static str>) -> Self {
         Self {
             workflow,
+            queue,
             run_id: Uuid::now_v7(),
             parent: current_run().map(|parent| parent.run_id),
             seen: SEEN.try_with(Arc::clone).unwrap_or_default(),
+            outbox: OUTBOX.try_with(Arc::clone).unwrap_or_default(),
+            root: OUTBOX.try_with(|_| ()).is_err(),
+        }
+    }
+
+    /// For a root run, the jobs its steps queued; nested runs leave them to the root.
+    pub(crate) fn take_outbox(&self) -> Vec<Pending> {
+        let mut outbox = self.outbox.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.root {
+            std::mem::take(&mut *outbox)
+        } else {
+            Vec::new()
         }
     }
 
@@ -77,8 +128,8 @@ impl Scope {
             run_id: self.run_id,
         };
         let span = tracing::info_span!("cerebra.workflow", workflow = self.workflow, run_id = %self.run_id);
-        CURRENT
-            .scope(run, SEEN.scope(Arc::clone(&self.seen), work.instrument(span)))
-            .await
+        let work = OUTBOX.scope(Arc::clone(&self.outbox), work.instrument(span));
+        let work = FALLBACK.scope(self.queue, SEEN.scope(Arc::clone(&self.seen), work));
+        CURRENT.scope(Some(run), work).await
     }
 }

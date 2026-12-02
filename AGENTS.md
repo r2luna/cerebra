@@ -7,6 +7,7 @@ It's a port of the *model*, not a line-by-line translation.
 - `PLAN.md` is the source of truth for scope and phases.
 - `docs/adr/` records design decisions. Read `0001-design.md` before touching macros or the
   runtime: it records what Laravel Rust 0.1.4 does and doesn't allow.
+  `0004-queues.md` records queued actions, `Workflow::dispatch` and their events.
   `0003-core-runtime.md` records the sync runtime's decisions (validation, cancel, events,
   run context, `Inject<T>` parameters, coverage policy). `0002-sensitive.md` records
   sensitive data: the types, keys, redaction and the encrypted `Stored<T>` form.
@@ -78,6 +79,10 @@ The Rust toolchain version comes from `mise.toml`. Tests use in-memory SQLite
   workflow engine must be redacted (ADR 0002 D7). Never log `Payload::__secrets()`. Don't
   reintroduce thread-wide serialization modes: sensitive values reveal themselves only
   through the walker's one-shot token (ADR 0002 D4).
+- Queues (ADR 0004): a queued action's generated job holds `Stored<P>` and the dispatching
+  run, and must hand Laravel a redacted error. Real-queue tests use a SQLite file with
+  `QUEUE_CONNECTION=database`, run `migrate`, then `queue:work --stop-when-empty` (add
+  `--queue=…` for non-default queues; see `tests/queue.rs`).
 - Laravel's `#[job]`, `#[workflow]`, `Queueable` and `Newtype` reject generic types. Generate
   a concrete wrapper per action or workflow and call generic runtime functions from it
   (ADR 0001, Q4 and Q5).
