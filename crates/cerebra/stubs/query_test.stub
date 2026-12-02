@@ -1,0 +1,15 @@
+//! Tests of the `{{ fn }}` query.
+
+use laravel::testing::prelude::*;
+
+use {{ crate }}::{{ module }};
+
+#[laravel::test(app = ::{{ crate }}::testing::create)]
+async fn {{ fn }}_reads(_app: Application) -> laravel::Result<()> {
+    let result = {{ file }}::{{ fn }}().await?;
+
+    // Assert on what the query returned.
+    let _ = result;
+
+    Ok(())
+}

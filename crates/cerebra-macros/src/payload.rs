@@ -55,6 +55,7 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
         }
     }
 
+    let schema = crate::schema::fields(&input, &keys)?;
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     let existing = where_clause.map(|clause| &clause.predicates);
     let predicates = existing
@@ -87,6 +88,10 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
 
             fn sensitive_keys() -> &'static [&'static str] {
                 &[#(#keys),*]
+            }
+
+            fn __fields() -> ::core::option::Option<&'static [::cerebra::registry::FieldInfo]> {
+                #schema
             }
 
             fn __secrets(&self) -> ::cerebra::__private::Secrets {

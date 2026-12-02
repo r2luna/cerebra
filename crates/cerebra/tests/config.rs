@@ -11,13 +11,14 @@ fn settings() -> CerebraConfig {
     laravel::config().section::<CerebraConfig>().clone()
 }
 
-/// Brain's defaults, without the deprecated `process` and `task` suffixes.
+/// Brain's defaults, without the deprecated `process` and `task` suffixes, and with no root:
+/// Laravel Rust's flat layout (ADR 0006 D1).
 #[laravel::test(app = common::create)]
 fn the_defaults_mirror_brain_s_config() {
     assert_eq!(
         settings(),
         CerebraConfig {
-            root: "cerebra".into(),
+            root: None,
             use_domains: false,
             use_suffix: false,
             workflow_suffix: "Workflow".into(),
@@ -26,7 +27,7 @@ fn the_defaults_mirror_brain_s_config() {
             log: false,
         }
     );
-    assert_eq!(settings().root_dir(), Some("cerebra"), "src/cerebra/");
+    assert_eq!(settings().root_dir(), None, "Laravel Rust's flat layout: src/actions/");
 }
 
 fn with_env() -> Application {
@@ -48,7 +49,7 @@ fn every_setting_reads_its_cerebra_variable() {
     assert_eq!(
         settings(),
         CerebraConfig {
-            root: "domain".into(),
+            root: Some("domain".into()),
             use_domains: true,
             use_suffix: true,
             workflow_suffix: "Flow".into(),
@@ -63,10 +64,10 @@ fn flat() -> Application {
     common::configure().with_env("CEREBRA_ROOT", ".").create()
 }
 
-/// `.` is the flat layout. An empty variable counts as unset in Laravel Rust, so it can't be.
+/// `.` is the flat layout, as is leaving the variable unset; an empty variable counts as unset.
 #[laravel::test(app = flat)]
 fn a_dot_root_is_the_flat_layout() {
-    assert_eq!(settings().root, ".");
+    assert_eq!(settings().root.as_deref(), Some("."));
     assert_eq!(settings().root_dir(), None);
 }
 
@@ -76,7 +77,8 @@ fn empty_root() -> Application {
 
 #[laravel::test(app = empty_root)]
 fn an_empty_root_variable_keeps_the_default() {
-    assert_eq!(settings().root_dir(), Some("cerebra"));
+    assert_eq!(settings().root, None);
+    assert_eq!(settings().root_dir(), None);
 }
 
 fn overridden() -> Application {
@@ -84,7 +86,7 @@ fn overridden() -> Application {
         .with_env("CEREBRA_USE_SUFFIX", "true")
         .with_config(|config, _| {
             let cerebra = config.section_mut::<CerebraConfig>();
-            cerebra.root = String::new();
+            cerebra.root = Some("logic".into());
             cerebra.log = true;
         })
         .create()
@@ -96,7 +98,7 @@ fn overridden() -> Application {
 fn an_application_overrides_settings_with_section_mut() {
     let settings = settings();
     assert!(settings.log);
-    assert_eq!(settings.root_dir(), None, "flat, set in code");
+    assert_eq!(settings.root_dir(), Some("logic"), "a root, set in code");
     assert!(settings.use_suffix, "from the environment");
     assert_eq!(settings.workflow_suffix, "Workflow", "a default");
 }

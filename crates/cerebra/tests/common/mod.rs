@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod database;
+pub mod directory;
 
 use cerebra::CerebraServiceProvider;
 use laravel::foundation::ApplicationBuilder;

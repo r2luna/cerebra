@@ -15,6 +15,7 @@ mod action;
 mod options;
 mod payload;
 mod query;
+mod schema;
 mod workflow;
 
 /// Turn an `async fn(payload: &mut P, ..)` into a Cerebra action.

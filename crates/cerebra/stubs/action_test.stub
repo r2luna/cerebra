@@ -1,0 +1,15 @@
+//! Tests of the `{{ fn }}` action.
+
+use laravel::testing::prelude::*;
+
+use {{ crate }}::{{ module }};
+
+#[laravel::test(app = ::{{ crate }}::testing::create)]
+async fn {{ fn }}_runs(_app: Application) -> laravel::Result<()> {
+    let mut payload = {{ file }}::{{ payload }}::default();
+    {{ file }}::{{ fn }}::run(&mut payload).await?;
+
+    // Assert on what the action left in the payload.
+
+    Ok(())
+}

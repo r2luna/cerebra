@@ -40,15 +40,30 @@ pub(crate) fn nested<W: Workflow>(payload: &mut W::Payload) -> BoxFuture<'_, lar
 /// `W` run by a queue worker, from `W::dispatch`: like [`run_workflow`], but the error handed
 /// to Laravel is redacted with every secret the run saw, since Laravel stores it in
 /// `failed_jobs` (ADR 0002 D7, ADR 0004).
-pub(crate) async fn run_dispatched<W: Workflow>(mut payload: W::Payload) -> laravel::Result<()> {
-    // A rule that couldn't run in the worker (`Failed`) may quote the payload: Laravel would
-    // store it, so it is redacted like the run's own errors.
+pub(crate) async fn run_dispatched<W: Workflow>(payload: W::Payload) -> laravel::Result<()> {
+    run_redacted::<W>(payload).await.map(drop)
+}
+
+/// Run `W` now, like [`run_workflow`], but with every error redacted with the secrets the run
+/// saw: for callers that show or store the error, a worker or `cerebra:run` (ADR 0007).
+pub(crate) async fn run_redacted<W: Workflow>(mut payload: W::Payload) -> laravel::Result<W::Payload> {
+    // A rule that couldn't run (`Failed`) may quote the payload, so it is redacted too.
     validate(W::NAME, &payload)
         .await
         .map_err(|error| redacted(&error, &payload.__secrets()))?;
     scoped(W::NAME, W::QUEUE, &W::steps(), &mut payload)
         .await
-        .map_err(Failure::redacted)
+        .map_err(Failure::redacted)?;
+    Ok(payload)
+}
+
+/// Run one action now, like [`run_action`], with its error redacted with the payload's
+/// secrets before and after it ran.
+pub(crate) async fn run_action_redacted<P: Payload>(step: Step<P>, payload: &mut P) -> laravel::Result<Flow> {
+    let mut secrets = payload.__secrets();
+    let result = run_action(step, payload).await;
+    secrets.merge(&payload.__secrets());
+    result.map_err(|error| redacted(&error, &secrets))
 }
 
 /// Validate `payload` and queue `W` as one job, which `send` builds and sends.
@@ -395,7 +410,7 @@ struct QueueFailures(String);
 
 /// `error` as Cerebra hands it to Laravel's queue or workflow engine, which store it: its
 /// status and its message redacted with `secrets`, without its causes (ADR 0002 D7).
-fn redacted(error: &laravel::Error, secrets: &Secrets) -> laravel::Error {
+pub(crate) fn redacted(error: &laravel::Error, secrets: &Secrets) -> laravel::Error {
     laravel::Error::new(error.status(), Redacted(secrets.redact(&error.to_string())))
 }
 

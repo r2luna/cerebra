@@ -1,2 +1,6 @@
 [files]
 extend-exclude = [".reference/", "spike/", "target/", "*.lock"]
+
+[default.extend-words]
+# `cerebra:show`'s label for queries, as PHP Brain's `Printer` prints it (ADR 0007 D3).
+QERY = "QERY"

@@ -1,0 +1,16 @@
+//! The `{{ fn }}` query.
+
+use crate::models::{{ model }};
+
+/// Reads [`{{ model }}`] rows, without changing anything.
+///
+/// # Errors
+///
+/// The database's error.
+#[cerebra::query]
+pub async fn {{ fn }}() -> laravel::Result<Vec<{{ model }}>> {
+    {{ model }}::query()
+        // Add your clauses here, and select only the columns you need.
+        .get()
+        .await
+}

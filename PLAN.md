@@ -80,7 +80,7 @@ workflows, validation, logging, testing, configuration, development):
 ## 3. Target API (what users will write)
 
 ```rust
-// src/cerebra/workflows/register_user.rs
+// src/workflows/register_user.rs
 use cerebra::prelude::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate, cerebra::Payload)]
@@ -119,7 +119,7 @@ let run_id = RegisterUserWorkflow::start(payload).await?;
 ```
 
 ```rust
-// src/cerebra/actions/create_user.rs
+// src/actions/create_user.rs
 #[cerebra::action]
 pub async fn create_user(payload: &mut RegisterUser, users: Inject<Users>) -> laravel::Result<Flow> {
     let user = users.create(&payload.email, payload.password.expose()).await?;
@@ -132,7 +132,7 @@ pub async fn send_welcome_email(payload: &RegisterUser, mail: Inject<Mailer>) ->
 ```
 
 ```rust
-// src/cerebra/queries/find_active_users.rs
+// src/queries/find_active_users.rs
 #[cerebra::query]
 pub async fn find_active_users(team_id: i64) -> laravel::Result<Vec<User>> { … }
 ```
@@ -349,15 +349,15 @@ Application::configure()
 ### Phase 5: Config and provider — **done, see ADR 0006**
 - `CerebraConfig` section (`CEREBRA_ROOT`, `CEREBRA_USE_DOMAINS`, `CEREBRA_USE_SUFFIX`, the
   three suffixes, `CEREBRA_LOG_ENABLED`) and `CerebraServiceProvider`
-  (`config.discover`, `app.discover`, `app.events().discover`). The flat layout is
-  `CEREBRA_ROOT=.`, because an empty variable counts as unset.
+  (`config.discover`, `app.discover`, `app.events().discover`). With no root (the default
+  since Phase 6), the generators use the flat layout.
 - Log listeners for every lifecycle event, gated on `CEREBRA_LOG_ENABLED`, with Brain's
   messages; errors log at `error`, and only redacted data is logged.
 - `InvalidPayload` renders as Laravel's own invalid input, and only for a `422`: a JSON body, or
   a redirect back with errors. The old input is the payload's redacted snapshot, never a raw
   request value.
 
-### Phase 6: Console
+### Phase 6: Console — **done, see ADR 0007**
 - `make:workflow`, `make:action`, `make:query` and `--test`, honoring
   `root`, `use_domains` and `use_suffix` (Rust naming: `snake_case` files and
   fns, `PascalCase` structs). Each generator also inserts the `mod` lines.
@@ -370,6 +370,15 @@ Application::configure()
   sensitive keys, redacted result tables (F7), workflow-level sensitive flags (F8), masked
   rerun previews (F9), and redacted run errors (F10).
 - Tests use `app.command("cerebra:show --filter=User")` with output assertions.
+- Revised after review: generations are all-or-nothing (preflight, `create_new`, rollback);
+  inline and `#[path]` modules are refused; `cerebra:run` decodes before its preview, keeps
+  recorded sensitive fields, and identifies targets by kind and path. **The default layout
+  is flat** (`src/workflows/`, `src/actions/`, `src/queries/`); `CEREBRA_ROOT` is opt-in, and a
+  root named like an imported crate becomes `<name>_app`.
+- Done as planned, plus: `--model` for `make:query`; a golden test that compiles the
+  generated code (`tests/generated.rs`); a field schema from `#[derive(Payload)]` and a
+  type-erased runner in the registry. Each generated action has its own payload struct.
+  No separate `make:test`: `--test` covers it.
 
 ### Phase 7: Docs and release
 - README written in the PHP README's voice, plus a migration guide titled

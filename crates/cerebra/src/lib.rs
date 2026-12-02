@@ -55,6 +55,7 @@
 #![warn(missing_docs)]
 
 mod config;
+mod console;
 mod durable;
 mod error;
 pub mod events;
@@ -65,6 +66,7 @@ mod provider;
 pub mod registry;
 mod resolve;
 mod run;
+mod runnable;
 mod runner;
 mod sensitive;
 mod step;
@@ -182,6 +184,24 @@ pub mod __private {
     }
 
     pub use crate::durable::{FAILED, FINISHED, STARTED};
+    pub use crate::runnable::{Decodable, NotDecodable, Probe, Sender};
+
+    /// The runner of workflow `W`, for `cerebra:run`.
+    pub fn workflow_runner<W: crate::Workflow>(
+        decode: fn(Value) -> laravel::Result<W::Payload>,
+        dispatch: Option<(crate::registry::Dispatch, Sender<W::Payload>)>,
+    ) -> crate::registry::Runner {
+        crate::runnable::workflow::<W>(decode, dispatch)
+    }
+
+    /// The runner of an action, for `cerebra:run`.
+    pub fn action_runner<P: crate::Payload>(
+        step: fn() -> crate::Step<P>,
+        decode: fn(Value) -> laravel::Result<P>,
+        dispatch: Option<(crate::registry::Dispatch, Sender<P>)>,
+    ) -> crate::registry::Runner {
+        crate::runnable::action(step, decode, dispatch)
+    }
     pub use laravel::time::ZonedDateTimeArithmetic;
     pub use laravel::workflow::RunId;
 

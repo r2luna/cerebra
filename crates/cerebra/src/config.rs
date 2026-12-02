@@ -14,14 +14,16 @@ use laravel::config::Section;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct CerebraConfig {
-    /// The directory under `src/` that `make:workflow`, `make:action` and `make:query` write to,
-    /// Brain's `root`: `cerebra` gives `src/cerebra/`.
+    /// A directory under `src/` for `make:workflow`, `make:action` and `make:query`, Brain's
+    /// `root`. Unset (the default), they write the flat layout, Laravel Rust's own:
+    /// `src/workflows/`, `src/actions/`, `src/queries/` (ADR 0006 D1, ADR 0007 D2).
     ///
-    /// `.` (or an empty value set in code) is the flat layout, directly under `src/`. Laravel
-    /// Rust reads an empty variable as unset, so `CEREBRA_ROOT=` keeps the default; see
-    /// [`root_dir`](Self::root_dir).
-    #[env("CEREBRA_ROOT", default = "cerebra")]
-    pub root: String,
+    /// `CEREBRA_ROOT=logic` gives `src/logic/actions/`, and so on. A root named like a crate the
+    /// generated code imports (`cerebra`, `laravel`, `serde`) would shadow that crate in
+    /// `src/lib.rs`, so the generators use `<name>_app` instead, and say so. `.` is the flat
+    /// layout too; see [`root_dir`](Self::root_dir).
+    #[env("CEREBRA_ROOT")]
+    pub root: Option<String>,
 
     /// Group generated files by domain: `src/cerebra/<domain>/workflows/…`.
     #[env("CEREBRA_USE_DOMAINS", default = false)]
@@ -49,10 +51,11 @@ pub struct CerebraConfig {
 }
 
 impl CerebraConfig {
-    /// The root directory under `src/`, or `None` for the flat layout (`root` is `.` or empty).
+    /// The root directory under `src/`, or `None` for the flat layout (`root` is unset, `.` or
+    /// empty).
     #[must_use]
     pub fn root_dir(&self) -> Option<&str> {
-        let root = self.root.trim_matches('/');
+        let root = self.root.as_deref()?.trim_matches('/');
         if root.is_empty() || root == "." {
             None
         } else {
@@ -65,9 +68,9 @@ impl CerebraConfig {
 mod tests {
     use super::*;
 
-    fn with_root(root: &str) -> CerebraConfig {
+    fn with_root(root: Option<&str>) -> CerebraConfig {
         CerebraConfig {
-            root: root.to_owned(),
+            root: root.map(ToOwned::to_owned),
             use_domains: false,
             use_suffix: false,
             workflow_suffix: String::new(),
@@ -79,9 +82,9 @@ mod tests {
 
     #[test]
     fn the_root_directory_or_the_flat_layout() {
-        assert_eq!(with_root("cerebra").root_dir(), Some("cerebra"));
-        assert_eq!(with_root("/domain/").root_dir(), Some("domain"));
-        for flat in ["", ".", "/"] {
+        assert_eq!(with_root(Some("logic")).root_dir(), Some("logic"));
+        assert_eq!(with_root(Some("/domain/")).root_dir(), Some("domain"));
+        for flat in [None, Some(""), Some("."), Some("/")] {
             assert_eq!(with_root(flat).root_dir(), None, "{flat:?}");
         }
     }

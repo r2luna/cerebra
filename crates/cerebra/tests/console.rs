@@ -1,0 +1,492 @@
+//! `make:workflow`, `make:action`, `make:query` and `cerebra:show` (ADR 0007), ported from PHP
+//! Brain's `BaseCommandTest`, `ShowBrainCommandTest`, `PrinterTest` and `BrainMapTest` where
+//! they apply. `tests/generated.rs` proves the generated code compiles.
+
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::unused_async,
+    reason = "fixtures stand in for user code"
+)]
+#![allow(clippy::doc_markdown, reason = "doc comments quote PHP Brain's test names verbatim")]
+
+mod common;
+
+use cerebra::CerebraServiceProvider;
+use common::directory::TempDirectory;
+use laravel::testing::prelude::*;
+
+// ------------------------------------------------------------------ fixtures
+
+pub mod billing {
+    pub mod workflows {
+        use cerebra::prelude::*;
+
+        use crate::billing::actions::{charge_card, notify};
+        use crate::billing::payload::Order;
+
+        /// A nested workflow.
+        #[cerebra::workflow]
+        pub struct Receipt;
+
+        impl Workflow for Receipt {
+            type Payload = Order;
+
+            fn steps() -> Steps<Order> {
+                steps![notify]
+            }
+        }
+
+        /// A queued workflow.
+        #[cerebra::workflow(queued)]
+        pub struct Batch;
+
+        impl Workflow for Batch {
+            type Payload = Order;
+
+            fn steps() -> Steps<Order> {
+                steps![notify]
+            }
+        }
+
+        #[cerebra::workflow(durable, name = "console.checkout")]
+        pub struct Checkout;
+
+        impl Workflow for Checkout {
+            type Payload = Order;
+
+            fn steps() -> Steps<Order> {
+                steps![charge_card, notify, Receipt]
+            }
+        }
+    }
+
+    pub mod actions {
+        use crate::billing::payload::Order;
+
+        fn has_total(order: &Order) -> bool {
+            order.total > 0
+        }
+
+        #[cerebra::action(run_if = has_total)]
+        pub async fn charge_card(_order: &mut Order) {}
+
+        #[cerebra::action(queued)]
+        pub async fn notify(_order: &Order) {}
+    }
+
+    pub mod queries {
+        #[cerebra::query]
+        pub async fn revenue() -> u32 {
+            0
+        }
+    }
+
+    pub mod payload {
+        use cerebra::SensitiveString;
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Debug, Clone, Serialize, Deserialize, laravel::validation::Validate, cerebra::Payload)]
+        pub struct Order {
+            pub email: String,
+            #[sensitive]
+            pub card: SensitiveString,
+            pub total: u32,
+        }
+    }
+}
+
+pub mod crm {
+    pub mod queries {
+        #[cerebra::query]
+        #[must_use]
+        pub fn find_customers(name: &str) -> Vec<String> {
+            vec![name.to_owned()]
+        }
+    }
+}
+
+/// Outside the `workflows`/`actions`/`queries` layout: no domain.
+#[cerebra::action]
+pub async fn audit(_order: &mut billing::payload::Order) {}
+
+// ------------------------------------------------------------------ applications
+
+fn console_app(directory: TempDirectory, envs: &[(&str, &str)]) -> Application {
+    let base = directory.path().to_path_buf();
+    Application::configure()
+        .for_testing(base)
+        .with_envs(envs.iter().copied())
+        .with_providers(|providers| {
+            providers.add(CerebraServiceProvider);
+        })
+        .with_services(move |app| {
+            app.instance(directory);
+        })
+        .create()
+}
+
+/// A crate with `src/lib.rs`, the base path of the application.
+fn a_crate() -> TempDirectory {
+    let directory = TempDirectory::new("console");
+    directory.write("Cargo.toml", "[package]\nname = \"shop-app\"\n");
+    directory.write("src/lib.rs", "pub mod models;\n");
+    directory
+}
+
+fn base() -> std::path::PathBuf {
+    laravel::config().app.base_path.clone()
+}
+
+fn read(relative: &str) -> Option<String> {
+    std::fs::read_to_string(base().join(relative)).ok()
+}
+
+fn write(relative: &str, contents: &str) {
+    let path = base().join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, contents).unwrap();
+}
+
+fn app() -> Application {
+    console_app(a_crate(), &[])
+}
+
+fn with_domains() -> Application {
+    console_app(a_crate(), &[("CEREBRA_USE_DOMAINS", "true")])
+}
+
+fn with_suffix() -> Application {
+    console_app(a_crate(), &[("CEREBRA_USE_SUFFIX", "true")])
+}
+
+fn rooted() -> Application {
+    console_app(a_crate(), &[("CEREBRA_ROOT", "logic")])
+}
+
+fn rooted_like_the_crate() -> Application {
+    console_app(a_crate(), &[("CEREBRA_ROOT", "cerebra")])
+}
+
+fn without_a_crate_root() -> Application {
+    console_app(TempDirectory::new("console"), &[])
+}
+
+// ------------------------------------------------------------------ make:*
+
+/// BaseCommandTest: by default the file goes in the kind's directory under `src/`, Laravel
+/// Rust's flat layout, and every module on the way is declared.
+#[laravel::test(app = app)]
+async fn make_workflow_creates_the_file_and_declares_its_modules(app: Application) {
+    app.command("make:workflow RegisterUser")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Created src/workflows/register_user.rs")
+        .assert_error_output_contains("Declared the module in src/lib.rs");
+    let file = read("src/workflows/register_user.rs").unwrap();
+    assert!(file.contains("pub struct RegisterUser;"), "{file}");
+    assert!(file.contains("pub struct RegisterUserPayload {}"), "{file}");
+    assert_eq!(read("src/lib.rs").unwrap(), "pub mod models;\npub mod workflows;\n");
+    assert_eq!(read("src/workflows/mod.rs").unwrap(), "pub mod register_user;\n");
+    assert_eq!(read("tests/register_user.rs"), None, "no test without --test");
+}
+
+/// A root is opt-in: `CEREBRA_ROOT=logic` gives `src/logic/<kind>/`.
+#[laravel::test(app = rooted)]
+async fn a_root_is_opt_in(app: Application) {
+    app.command("make:action notify").await.assert_successful();
+    assert!(read("src/logic/actions/notify.rs").is_some());
+    assert_eq!(read("src/lib.rs").unwrap(), "pub mod logic;\npub mod models;\n");
+    assert_eq!(read("src/logic/mod.rs").unwrap(), "pub mod actions;\n");
+}
+
+/// A root named like the `cerebra` crate would shadow it in `src/lib.rs`: it is renamed, with
+/// a warning.
+#[laravel::test(app = rooted_like_the_crate)]
+async fn a_root_named_like_the_crate_is_renamed(app: Application) {
+    app.command("make:action notify")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("would shadow the `cerebra` crate in src/lib.rs: using `src/cerebra_app/`")
+        .assert_error_output_contains("Created src/cerebra_app/actions/notify.rs");
+    assert_eq!(read("src/lib.rs").unwrap(), "pub mod cerebra_app;\npub mod models;\n");
+    assert!(read("src/cerebra").is_none());
+}
+
+/// Declarations are idempotent, and a module declared in `<dir>.rs` is reused.
+#[laravel::test(app = app)]
+async fn existing_declarations_are_kept(app: Application) {
+    write("src/lib.rs", "pub(crate) mod actions;\n");
+    write("src/actions.rs", "//! The actions.\n");
+    app.command("make:action create_user").await.assert_successful();
+    app.command("make:action delete_user").await.assert_successful();
+    assert_eq!(read("src/lib.rs").unwrap(), "pub(crate) mod actions;\n");
+    assert_eq!(
+        read("src/actions.rs").unwrap(),
+        "//! The actions.\npub mod create_user;\npub mod delete_user;\n"
+    );
+    assert!(read("src/actions/mod.rs").is_none(), "the sibling file is the module");
+    let action = read("src/actions/delete_user.rs").unwrap();
+    assert!(
+        action.contains("pub async fn delete_user(payload: &mut DeleteUserPayload)"),
+        "{action}"
+    );
+}
+
+/// A module declared inline or at another path can't take a new file: the generator refuses
+/// before writing anything.
+#[laravel::test(app = app)]
+async fn inline_and_relocated_modules_are_refused(app: Application) {
+    for (lib, expected) in [
+        ("pub mod actions {}\n", "src/lib.rs declares `actions` inline"),
+        (
+            "#[path = \"jobs.rs\"]\npub mod actions;\n",
+            "src/lib.rs declares `actions` with `#[path = ..]`",
+        ),
+    ] {
+        write("src/lib.rs", lib);
+        app.command("make:action notify")
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains(expected);
+        assert_eq!(read("src/lib.rs").unwrap(), lib);
+        assert!(read("src/actions").is_none(), "nothing written");
+    }
+}
+
+/// A file that exists isn't overwritten.
+#[laravel::test(app = app)]
+async fn an_existing_file_is_never_overwritten(app: Application) {
+    write("src/queries/active_users.rs", "// mine\n");
+    app.command("make:query active_users")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("src/queries/active_users.rs already exists");
+    assert_eq!(read("src/queries/active_users.rs").unwrap(), "// mine\n");
+    assert_eq!(read("src/lib.rs").unwrap(), "pub mod models;\n", "nothing declared");
+}
+
+/// A destination that can't be written is found before anything is: the crate is unchanged,
+/// and a retry works once it is fixed.
+#[laravel::test(app = app)]
+async fn a_blocked_destination_changes_nothing(app: Application) {
+    write("tests", "a file where the directory goes");
+    app.command("make:action audit --test")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("tests is a file, not a directory");
+    assert_eq!(read("src/lib.rs").unwrap(), "pub mod models;\n");
+    assert!(read("src/actions/audit.rs").is_none());
+    std::fs::remove_file(base().join("tests")).unwrap();
+    app.command("make:action audit --test").await.assert_successful();
+    assert!(read("tests/audit.rs").is_some());
+}
+
+/// `--test` writes a test that imports from the crate's library, named as in `Cargo.toml`, and
+/// names its application factory there.
+#[laravel::test(app = app)]
+async fn a_test_uses_the_library_s_name(app: Application) {
+    write("Cargo.toml", "[package]\nname = 'shop-app' # the application\n");
+    app.command("make:query active_users --model user --test")
+        .await
+        .assert_successful();
+    let test = read("tests/active_users.rs").unwrap();
+    assert!(test.contains("use shop_app::queries::active_users;"), "{test}");
+    assert!(
+        test.contains("#[laravel::test(app = ::shop_app::testing::create)]"),
+        "{test}"
+    );
+    let query = read("src/queries/active_users.rs").unwrap();
+    assert!(query.contains("use crate::models::User;"), "{query}");
+    app.command("make:query active_users --test")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("already exists");
+}
+
+/// A manifest that isn't TOML is reported before anything is written.
+#[laravel::test(app = app)]
+async fn an_invalid_manifest_is_reported_first(app: Application) {
+    write("Cargo.toml", "[package\nname =");
+    app.command("make:action audit --test")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Cargo.toml isn't valid TOML");
+    assert!(read("src/actions").is_none());
+}
+
+/// BaseCommandTest's prompts: a missing name is asked for, then whether to create a test.
+#[laravel::test(app = app)]
+async fn a_missing_name_is_asked_for(app: Application) {
+    app.command("make:action")
+        .expects_question("What should the action be named?", "SendInvoice")
+        .expects_confirmation("Create a test too?", true)
+        .await
+        .assert_successful();
+    assert!(read("src/actions/send_invoice.rs").is_some());
+    assert!(read("tests/send_invoice.rs").is_some());
+}
+
+/// `possibleDomains`: with domains on, a missing domain is asked for, suggesting the domains
+/// that exist.
+#[laravel::test(app = with_domains)]
+async fn a_missing_domain_is_asked_for(app: Application) {
+    write("src/billing/actions/mod.rs", "");
+    app.command("make:workflow Checkout")
+        .expects_question("What domain does it belong to?", "Billing")
+        .await
+        .assert_successful();
+    assert!(read("src/billing/workflows/checkout.rs").is_some());
+    assert_eq!(
+        read("src/billing/mod.rs").unwrap(),
+        "pub mod workflows;\n",
+        "the existing directory had no declaration yet"
+    );
+    app.command("make:query revenue billing").await.assert_successful();
+    assert!(read("src/billing/queries/revenue.rs").is_some());
+}
+
+/// Without a terminal, a prompt without a default fails cleanly (`PromptError::NonInteractive`).
+#[laravel::test(app = with_domains)]
+async fn a_prompt_without_an_answer_fails(app: Application) {
+    app.command("make:workflow Checkout --no-interaction")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("interactive");
+    assert!(read("src/workflows").is_none());
+}
+
+/// `use_suffix` adds the type's suffix once (Brain's `getNameInput`).
+#[laravel::test(app = with_suffix)]
+async fn the_suffix_is_added_once(app: Application) {
+    app.command("make:workflow Checkout").await.assert_successful();
+    app.command("make:workflow PaymentWorkflow").await.assert_successful();
+    app.command("make:action charge").await.assert_successful();
+    app.command("make:query Totals").await.assert_successful();
+    assert!(
+        read("src/workflows/checkout_workflow.rs")
+            .unwrap()
+            .contains("pub struct CheckoutWorkflow;")
+    );
+    assert!(read("src/workflows/payment_workflow.rs").is_some());
+    assert!(
+        read("src/actions/charge_action.rs")
+            .unwrap()
+            .contains("pub async fn charge_action(")
+    );
+    assert!(read("src/queries/totals_query.rs").is_some());
+}
+
+#[laravel::test(app = app)]
+async fn invalid_names_are_refused(app: Application) {
+    for command in [
+        "make:action type",
+        "make:workflow 1st",
+        "make:query 'a b!'",
+        "make:query users --model 9",
+    ] {
+        app.command(command)
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("isn't a valid Rust name");
+    }
+}
+
+#[laravel::test(app = without_a_crate_root)]
+async fn a_crate_root_is_required(app: Application) {
+    app.command("make:action notify")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("neither src/lib.rs nor src/main.rs");
+}
+
+// ------------------------------------------------------------------ cerebra:show
+
+/// ShowBrainCommandTest "executes the command successfully without domains": every item, with
+/// its markers.
+#[laravel::test(app = app)]
+async fn show_lists_every_item(app: Application) {
+    let result = app.command("cerebra:show").await;
+    result.assert_successful();
+    let output = result.output();
+    for expected in [
+        "FLOW  Checkout ",
+        "FLOW  Receipt ",
+        "ACTN  charge_card ",
+        "ACTN  notify ",
+        "QERY  find_customers ",
+    ] {
+        assert!(output.contains(expected), "{expected}: {output}");
+    }
+    let checkout = output.lines().find(|line| line.contains("Checkout")).unwrap();
+    assert!(checkout.ends_with(" durable"), "{checkout}");
+    let batch = output.lines().find(|line| line.contains("FLOW  Batch")).unwrap();
+    assert!(batch.ends_with(" queued"), "{batch}");
+    let notify = output.lines().find(|line| line.contains("ACTN  notify")).unwrap();
+    assert!(notify.ends_with(" queued"), "{notify}");
+    let charge = output.lines().find(|line| line.contains("ACTN  charge_card")).unwrap();
+    assert!(charge.ends_with(" run_if"), "{charge}");
+    assert!(!output.contains("BILLING"), "no domains: {output}");
+    assert!(!output.contains("1. "), "steps need -v: {output}");
+}
+
+/// PrinterTest "-v": each workflow's steps, nested workflows expanded.
+#[laravel::test(app = app)]
+async fn show_lists_steps_with_v(app: Application) {
+    let result = app.command("cerebra:show -v --workflows").await;
+    let output = result.output();
+    assert!(output.contains("1. A charge_card"), "{output}");
+    assert!(output.contains("2. A notify"), "{output}");
+    assert!(output.contains("3. W Receipt"), "{output}");
+    let nested = output.lines().filter(|line| line.contains("1. A notify")).count();
+    assert_eq!(
+        nested, 3,
+        "under Checkout's Receipt, Batch and Receipt itself: {output}"
+    );
+    assert!(!output.contains("ACTN") && !output.contains("QERY"), "{output}");
+}
+
+/// PrinterTest "-vv" and "[sensitive]": the payload's fields.
+#[laravel::test(app = app)]
+async fn show_lists_fields_with_vv(app: Application) {
+    let result = app.command("cerebra:show -vv --actions").await;
+    let output = result.output();
+    assert!(output.contains("→ card: SensitiveString [sensitive]"), "{output}");
+    assert!(output.contains("→ total: u32"), "{output}");
+    let output = app.command("cerebra:show -vv -Q").await.output().to_owned();
+    assert!(output.contains("→ name: &str"), "{output}");
+}
+
+/// PrinterTest "filtering": by kind, by name (a workflow stays when a step matches), by domain.
+#[laravel::test(app = with_domains)]
+async fn show_filters(app: Application) {
+    let all = app.command("cerebra:show").await.output().to_owned();
+    assert!(all.contains("  BILLING"), "{all}");
+    assert!(all.contains("  CRM"), "{all}");
+    assert!(all.contains("├── FLOW  Checkout"), "{all}");
+    assert!(all.contains("└── QERY  find_customers"), "{all}");
+    assert!(all.contains("└── QERY  revenue"), "{all}");
+    assert!(all.contains("  (NO DOMAIN)\n  └── ACTN  audit"), "{all}");
+
+    let queries = app.command("cerebra:show -Q").await.output().to_owned();
+    assert!(
+        queries.contains("QERY  find_customers") && !queries.contains("FLOW"),
+        "{queries}"
+    );
+
+    let filtered = app
+        .command("cerebra:show --workflows --filter=charge")
+        .await
+        .output()
+        .to_owned();
+    assert!(filtered.contains("FLOW  Checkout"), "a step matches: {filtered}");
+    assert!(filtered.contains("1. A charge_card"), "{filtered}");
+    assert!(!filtered.contains("notify"), "only the matching steps: {filtered}");
+    assert!(!filtered.contains("Receipt"), "{filtered}");
+
+    let domain = app.command("cerebra:show --domain=crm").await.output().to_owned();
+    assert!(domain.contains("CRM") && !domain.contains("BILLING"), "{domain}");
+
+    let nothing = app.command("cerebra:show --filter=nothing-matches").await;
+    nothing.assert_successful();
+    assert_eq!(nothing.output().trim(), "");
+}

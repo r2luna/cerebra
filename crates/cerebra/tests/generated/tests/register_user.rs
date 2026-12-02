@@ -1,0 +1,15 @@
+//! Tests of the `RegisterUser` workflow.
+
+use laravel::testing::prelude::*;
+
+use shop_app::workflows::register_user;
+
+#[laravel::test(app = ::shop_app::testing::create)]
+async fn register_user_runs(_app: Application) -> laravel::Result<()> {
+    let payload = register_user::RegisterUser::run(register_user::RegisterUserPayload::default()).await?;
+
+    // Assert on what the steps left in the payload.
+    let _ = payload;
+
+    Ok(())
+}

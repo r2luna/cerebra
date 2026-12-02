@@ -66,6 +66,9 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
         .map(|queuing| queuing.items(vis, payload, ident, &names, &resolve, &queue, &step));
     let queued_exports = queuing.as_ref().map(|queuing| queuing.exports(&module_vis));
     let queued_info = options::option_tokens(queuing.as_ref().map(|queuing| queuing.info(&queue)).as_ref());
+    let runner = format_ident!("__cerebra_runner_{ident}");
+    let runner_item = runner_item(&runner, payload, &inline, queuing.as_ref());
+    let registration = registration(ident, payload, conditional, &queued_info, &types, &runner);
 
     // Everything that names user code (payload, parameter types, `run_if`) is generated next
     // to the function, so paths resolve exactly as the user wrote them. The companion module
@@ -115,6 +118,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
 
         #queued_items
 
+        #runner_item
+
         #[doc = #doc]
         #vis mod #ident {
             /// The action's stable name: its module path.
@@ -132,6 +137,20 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
             #queued_exports
         }
 
+        #registration
+    })
+}
+
+/// The action's registry entry, for `cerebra:show` and `cerebra:run`.
+fn registration(
+    ident: &Ident,
+    payload: &Type,
+    conditional: bool,
+    queued_info: &TokenStream,
+    types: &[&Type],
+    runner: &Ident,
+) -> TokenStream {
+    quote! {
         ::cerebra::__private::inventory::submit! {
             ::cerebra::registry::ActionInfo {
                 name: ::core::stringify!(#ident),
@@ -141,9 +160,48 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
                 conditional: #conditional,
                 queued: #queued_info,
                 services: &[#(::core::stringify!(#types)),*],
+                fields: <#payload as ::cerebra::Payload>::__fields,
+                runner: #runner,
             }
         }
-    })
+    }
+}
+
+/// How `cerebra:run` runs the action, when its payload deserializes: autoref specialization
+/// decides it here, where the payload type is known (ADR 0007). A queued action can also be
+/// dispatched.
+fn runner_item(runner: &Ident, payload: &Type, inline: &Ident, queuing: Option<&Queuing>) -> TokenStream {
+    let dispatch = queuing.map_or_else(
+        || quote!(::core::option::Option::None),
+        |queuing| {
+            let dispatch = &queuing.dispatch;
+            quote! {
+                ::core::option::Option::Some((
+                    ::cerebra::registry::Dispatch::Queued,
+                    (|payload: #payload| -> ::cerebra::BoxFuture<'static, ::laravel::Result<::std::string::String>> {
+                        ::std::boxed::Box::pin(async move {
+                            #dispatch(payload).await.map(|id| {
+                                id.map_or_else(
+                                    || ::std::borrow::ToOwned::to_owned("skipped: run_if returned false"),
+                                    |id| ::std::string::ToString::to_string(&id),
+                                )
+                            })
+                        })
+                    }) as ::cerebra::__private::Sender<#payload>,
+                ))
+            }
+        },
+    );
+    quote! {
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        fn #runner() -> ::core::option::Option<::cerebra::registry::Runner> {
+            #[allow(unused_imports)]
+            use ::cerebra::__private::{Decodable as _, NotDecodable as _};
+            let decode = (&::cerebra::__private::Probe::<#payload>::new()).decoder()?;
+            ::core::option::Option::Some(::cerebra::__private::action_runner(#inline, decode, #dispatch))
+        }
+    }
 }
 
 /// The parameters after the payload: the macro's own bindings (so a user's `_service` isn't

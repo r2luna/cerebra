@@ -47,6 +47,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
         None => quote!(),
     };
     let is_durable = options.flag("durable").is_some();
+    let runner = runner(ident, &payload, options.flag("queued").is_some(), is_durable);
+    let runner_fn = format_ident!("__cerebra_runner_{ident}");
 
     Ok(quote! {
         #structure
@@ -59,6 +61,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
         #job_items
 
         #durable_items
+
+        #runner
 
         impl #ident {
             /// The workflow's stable name, used in events, logs and `cerebra:show`.
@@ -89,15 +93,57 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
             ::cerebra::registry::WorkflowInfo {
                 name: ::core::stringify!(#ident),
                 path: <#ident as ::cerebra::__private::Named>::NAME,
+                module: ::core::module_path!(),
                 payload: ::core::any::type_name::<#payload>,
                 sensitive: <#payload as ::cerebra::Payload>::sensitive_keys,
                 steps: ::cerebra::__private::steps::<#ident>,
                 queue: #queue_const,
                 job: #job_name,
                 durable: #is_durable,
+                fields: <#payload as ::cerebra::Payload>::__fields,
+                runner: #runner_fn,
             }
         }
     })
+}
+
+/// The function `cerebra:run` gets the workflow's runner from: `None` when the payload doesn't
+/// deserialize, which autoref specialization decides here, where the payload type is known
+/// (ADR 0007). A queued workflow can also be dispatched, and a durable one started.
+fn runner(ident: &syn::Ident, payload: &TokenStream, queued: bool, durable: bool) -> TokenStream {
+    let name = format_ident!("__cerebra_runner_{ident}");
+    let send = if durable {
+        Some((quote!(Durable), quote!(start)))
+    } else if queued {
+        Some((quote!(Queued), quote!(dispatch)))
+    } else {
+        None
+    };
+    let dispatch = send.map_or_else(
+        || quote!(::core::option::Option::None),
+        |(kind, method)| {
+            quote! {
+                ::core::option::Option::Some((
+                    ::cerebra::registry::Dispatch::#kind,
+                    (|payload: #payload| -> ::cerebra::BoxFuture<'static, ::laravel::Result<::std::string::String>> {
+                        ::std::boxed::Box::pin(async move {
+                            #ident::#method(payload).await.map(|id| ::std::string::ToString::to_string(&id))
+                        })
+                    }) as ::cerebra::__private::Sender<#payload>,
+                ))
+            }
+        },
+    );
+    quote! {
+        #[doc(hidden)]
+        #[allow(non_snake_case)]
+        fn #name() -> ::core::option::Option<::cerebra::registry::Runner> {
+            #[allow(unused_imports)]
+            use ::cerebra::__private::{Decodable as _, NotDecodable as _};
+            let decode = (&::cerebra::__private::Probe::<#payload>::new()).decoder()?;
+            ::core::option::Option::Some(::cerebra::__private::workflow_runner::<#ident>(decode, #dispatch))
+        }
+    }
 }
 
 /// `#[cerebra::workflow(queued)]`: the whole workflow as one job (ADR 0004). Opt-in, since

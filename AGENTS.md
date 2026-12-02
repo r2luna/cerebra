@@ -12,6 +12,7 @@ It's a port of the *model*, not a line-by-line translation.
   `#[workflow]` adapter, step names, replay rules and redaction of stored workflow rows.
   `0006-config-provider.md` records `CerebraConfig`, the provider, the log listeners and the
   `422` rendering of `InvalidPayload`.
+  `0007-console.md` records the generators, `cerebra:show` and `cerebra:run`.
   `0003-core-runtime.md` records the sync runtime's decisions (validation, cancel, events,
   run context, `Inject<T>` parameters, coverage policy). `0002-sensitive.md` records
   sensitive data: the types, keys, redaction and the encrypted `Stored<T>` form.
@@ -95,6 +96,10 @@ The Rust toolchain version comes from `mise.toml`. Tests use in-memory SQLite
 - Logging (ADR 0006): log listeners write only what events carry (redacted snapshots and
   messages), never a payload. Log tests use a capturing `tracing` layer in a test binary of
   their own (`tests/logging.rs`).
+- Console (ADR 0007): generators render `crates/cerebra/stubs/*.stub`. After changing a
+  stub, regenerate the golden files with `CEREBRA_BLESS=1 cargo test -p cerebra --test
+  generated` and review the diff; the test compiles them. Console tests use a
+  `TempDirectory` (`tests/common/directory.rs`) as the base path, owned by the application.
 - Laravel's `#[job]`, `#[workflow]`, `Queueable` and `Newtype` reject generic types. Generate
   a concrete wrapper per action or workflow and call generic runtime functions from it
   (ADR 0001, Q4 and Q5).

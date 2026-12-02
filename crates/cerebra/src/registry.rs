@@ -4,6 +4,7 @@
 //! each item with [`inventory`], the mechanism Laravel's own discovery uses (ADR 0001, Q1).
 //! Entries are built by the macros; their fields are public so tools can read them.
 
+pub use crate::runnable::{Dispatch, Runner};
 use crate::{StepKind, Workflow};
 
 /// A `#[cerebra::action]` function.
@@ -23,6 +24,10 @@ pub struct ActionInfo {
     pub queued: Option<QueuedInfo>,
     /// The types of the parameters it resolves from the application.
     pub services: &'static [&'static str],
+    /// The payload's fields, for `cerebra:run` (ADR 0007).
+    pub fields: fn() -> Option<&'static [FieldInfo]>,
+    /// How `cerebra:run` runs it, when the payload deserializes.
+    pub runner: fn() -> Option<Runner>,
 }
 
 /// A `#[cerebra::workflow]` struct.
@@ -32,6 +37,8 @@ pub struct WorkflowInfo {
     pub name: &'static str,
     /// Its stable name: the module path, or `name = ".."`.
     pub path: &'static str,
+    /// The module it is defined in, which `cerebra:show` reads its domain from.
+    pub module: &'static str,
     /// The payload's type name.
     pub payload: fn() -> &'static str,
     /// The payload's sensitive fields, which every step inherits.
@@ -45,6 +52,10 @@ pub struct WorkflowInfo {
     /// With `#[cerebra::workflow(durable)]`: `start` runs it as a Laravel workflow named `path`,
     /// Brain's `$chain = true` (ADR 0005).
     pub durable: bool,
+    /// The payload's fields, for `cerebra:run` (ADR 0007).
+    pub fields: fn() -> Option<&'static [FieldInfo]>,
+    /// How `cerebra:run` runs it, when the payload deserializes.
+    pub runner: fn() -> Option<Runner>,
 }
 
 /// How a queued action is queued.
@@ -67,6 +78,19 @@ pub struct QueryInfo {
     pub arguments: &'static [(&'static str, &'static str)],
     /// Its return type.
     pub output: &'static str,
+}
+
+/// One field of a payload, as `cerebra:run` prompts for it (ADR 0007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldInfo {
+    /// The field's name as serde reads it (`rename`, `rename_all` applied).
+    pub name: &'static str,
+    /// Its Rust type, as written, such as `Option < u32 >`.
+    pub ty: &'static str,
+    /// Whether it is sensitive: prompted without echo, masked, and never stored in history.
+    pub sensitive: bool,
+    /// Whether it may be left out: an `Option<..>` or a `#[serde(default)]` field.
+    pub optional: bool,
 }
 
 /// One step of a registered workflow.

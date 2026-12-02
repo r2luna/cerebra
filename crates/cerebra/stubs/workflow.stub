@@ -1,0 +1,26 @@
+//! The `{{ struct }}` workflow.
+
+use cerebra::prelude::*;
+use serde::Serialize;
+
+/// The data the steps of [`{{ struct }}`] read and write.
+///
+/// Add its fields with their `#[validate(..)]` rules. Type a secret `SensitiveString` and mark
+/// it `#[sensitive]`: it is then redacted everywhere and encrypted when stored.
+#[laravel::input]
+#[derive(Debug, Default, Serialize, cerebra::Payload)]
+pub struct {{ payload }} {}
+
+/// Runs its steps in order, in one database transaction.
+#[cerebra::workflow]
+pub struct {{ struct }};
+
+impl Workflow for {{ struct }} {
+    type Payload = {{ payload }};
+
+    fn steps() -> Steps<{{ payload }}> {
+        steps![
+            // Add actions and nested workflows, in the order they run.
+        ]
+    }
+}

@@ -29,7 +29,7 @@ old input (`docs/validation.md`, "When validation fails").
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct CerebraConfig {
-    #[env("CEREBRA_ROOT", default = "cerebra")]           pub root: String,
+    #[env("CEREBRA_ROOT")]                               pub root: Option<String>,
     #[env("CEREBRA_USE_DOMAINS", default = false)]       pub use_domains: bool,
     #[env("CEREBRA_USE_SUFFIX", default = false)]        pub use_suffix: bool,
     #[env("CEREBRA_WORKFLOW_SUFFIX", default = "Workflow")] pub workflow_suffix: String,
@@ -43,14 +43,18 @@ pub struct CerebraConfig {
   `BRAIN_PROCESS_SUFFIX` / `BRAIN_TASK_SUFFIX` fallbacks, are dropped (AGENTS.md, "Out of
   scope"). The suffixes are kept as Brain spells them. Phase 6 applies them in Rust case: a
   `Workflow` suffix on a struct, and `_action` on a function.
-- **`root`:** `"cerebra"` means `src/cerebra/`.
-  - **The flat layout is `CEREBRA_ROOT=.`, not an empty value.** Laravel Rust's `Env` reads an
-    empty variable, `null` and `empty` as *no value*
-    (`laravel-rust-core-0.1.4/src/config/env.rs`, `get` and `is_null`), so the default
-    applies. PHP's `env('BRAIN_ROOT', 'Brain')` gives `null` for `BRAIN_ROOT=null`, which
-    Laravel Rust can't express.
-  - In code, `section_mut` may set `root` to `""`.
-  - `CerebraConfig::root_dir()` returns `None` for both, after trimming slashes. Phase 6 uses it.
+- **`root` is optional, and the flat layout is the default** (changed in Phase 6, see ADR 0007
+  D2). With no root, the generators write Laravel Rust's own layout: `src/workflows/`,
+  `src/actions/` and `src/queries/`.
+  - Brain's default root, `"cerebra"`, created `src/cerebra/`, whose `pub mod cerebra;`
+    shadows the `cerebra` crate in the application's `src/lib.rs`.
+  - `CEREBRA_ROOT=logic` opts into `src/logic/`. A root named like a crate the generated code
+    imports (`cerebra`, `laravel`, `serde`) is written as `<name>_app`, with a warning.
+  - **`CEREBRA_ROOT=.`, an empty value, or leaving it unset, are all the flat layout.**
+    Laravel Rust's `Env` reads an empty variable, `null` and `empty` as *no value*
+    (`laravel-rust-core-0.1.4/src/config/env.rs`, `get` and `is_null`). In code, `section_mut`
+    may set `root` to `None`.
+  - `CerebraConfig::root_dir()` returns `None` for all of these, after trimming slashes.
   - Tests: `a_dot_root_is_the_flat_layout`, `an_empty_root_variable_keeps_the_default`, the
     `root_dir` unit test.
 - **Overrides:** the provider's `config` runs before the application's `with_config`

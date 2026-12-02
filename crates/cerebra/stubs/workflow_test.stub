@@ -1,0 +1,15 @@
+//! Tests of the `{{ struct }}` workflow.
+
+use laravel::testing::prelude::*;
+
+use {{ crate }}::{{ module }};
+
+#[laravel::test(app = ::{{ crate }}::testing::create)]
+async fn {{ file }}_runs(_app: Application) -> laravel::Result<()> {
+    let payload = {{ file }}::{{ struct }}::run({{ file }}::{{ payload }}::default()).await?;
+
+    // Assert on what the steps left in the payload.
+    let _ = payload;
+
+    Ok(())
+}
