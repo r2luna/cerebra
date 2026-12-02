@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/cerebra", "crates/cerebra-macros", "examples/demo-app"]
+# A full-stack app with its own workspace (Inertia, npm): built and tested on its own.
+exclude = ["examples/cerebra-todo"]
 
 [workspace.package]
 version = "0.1.0"

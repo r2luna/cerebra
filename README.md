@@ -730,6 +730,9 @@ fn main() {}
 See [`examples/demo-app`](examples/demo-app) for an application that uses all of it, with its
 tests.
 
+Use the [Cerebra To-do demo](examples/cerebra-todo) to watch procedures, queued jobs, and
+durable retries in a live timeline.
+
 ## Known limitations
 
 These are recorded, with their reasons, in [`docs/adr/`](docs/adr):

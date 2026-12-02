@@ -1,0 +1,33 @@
+[package]
+name = "cerebra-todo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+# Its own workspace: the app keeps its own lock file and npm tooling, outside Cerebra's.
+[workspace]
+
+# Keep `app` as the library name when renaming the package.
+[lib]
+name = "app"
+
+[dependencies]
+laravel-rust = { version = "=0.1.4", features = ["database-sqlite"] }
+cerebra = { path = "../../crates/cerebra" }
+mimalloc = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
