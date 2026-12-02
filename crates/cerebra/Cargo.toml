@@ -1,0 +1,22 @@
+[package]
+name = "cerebra"
+description = "Workflows, actions and queries for Laravel Rust. A port of Brain."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+keywords = ["laravel", "workflow", "actions"]
+categories = ["web-programming"]
+
+[dependencies]
+laravel-rust = { workspace = true, features = ["database"] }
+cerebra-macros.workspace = true
+
+[dev-dependencies]
+# Tests run on in-memory SQLite (ADR 0001): no PostgreSQL service needed.
+laravel-rust = { workspace = true, features = ["database-sqlite"] }
+
+[lints]
+workspace = true

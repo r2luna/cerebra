@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/cerebra", "crates/cerebra-macros"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/r2luna/cerebra"
+publish = false
+
+[workspace.dependencies]
+# Laravel Rust is 0.x beta: pin the exact version (PLAN.md §1, ADR 0001).
+laravel-rust = { version = "=0.1.4", default-features = false }
+cerebra-macros = { path = "crates/cerebra-macros", version = "=0.0.0" }
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+todo = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

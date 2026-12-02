@@ -1,0 +1,2 @@
+[files]
+extend-exclude = [".reference/", "spike/", "target/", "*.lock"]

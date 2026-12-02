@@ -1,0 +1,7 @@
+/target/
+/spike/
+/.reference/
+/.ai-jail
+**/*.rs.bk
+*.profraw
+lcov.info
