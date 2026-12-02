@@ -30,6 +30,16 @@ use crate::{Payload, Steps};
 /// ```
 ///
 /// `steps` must be deterministic and free of I/O: it describes the workflow, it doesn't run it.
+///
+/// # Durable workflows
+///
+/// `#[cerebra::workflow(durable, name = "users.register")]` also makes the workflow a Laravel
+/// durable workflow (PHP Brain's `$chain = true`). `RegisterUserWorkflow::start(payload)`
+/// starts a run in which each action is a recorded step. A run that sleeps, retries or
+/// resumes in another worker replays the recorded steps instead of running them again. The
+/// payload must be `Serialize` and `Deserialize`, and steps record it encrypted as
+/// [`Stored`](crate::Stored). Inside a step, [`current_run`](crate::current_run) gives the
+/// step's idempotency key. See ADR 0005.
 pub trait Workflow: Named + 'static {
     /// The data every step reads and writes.
     type Payload: Payload;

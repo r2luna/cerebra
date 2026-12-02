@@ -11,7 +11,7 @@ use crate::events::{
     ActionCancelled, ActionError, ActionProcessed, ActionProcessing, ActionQueued, ActionSkipped, WorkflowError,
     WorkflowProcessed, WorkflowProcessing,
 };
-use crate::run::{CurrentRun, Pending, Scope, remember, resume, seen};
+use crate::run::{CurrentRun, Pending, Scope, keyed, remember, resume, seen};
 use crate::sensitive::Secrets;
 use crate::step::BoxFuture;
 use crate::{Error, Flow, Payload, Step, StepKind, Workflow};
@@ -132,7 +132,7 @@ pub(crate) async fn run_action<P: Payload>(step: Step<P>, payload: &mut P) -> la
     run_step(&step, payload).await
 }
 
-async fn validate<P: Payload>(target: &'static str, payload: &P) -> laravel::Result<()> {
+pub(crate) async fn validate<P: Payload>(target: &'static str, payload: &P) -> laravel::Result<()> {
     let result = payload.validate().await;
     let secrets = if result.is_err() {
         payload.__secrets()
@@ -298,7 +298,7 @@ async fn execute<P: Payload>(steps: &[Step<P>], payload: &mut P) -> laravel::Res
 /// Its message is redacted with the payload's secrets before and after the step, and every
 /// earlier one of the run: an action that replaces a token and then reports the old one is
 /// still redacted (ADR 0002 D6).
-async fn run_step<P: Payload>(step: &Step<P>, payload: &mut P) -> laravel::Result<Flow> {
+pub(crate) async fn run_step<P: Payload>(step: &Step<P>, payload: &mut P) -> laravel::Result<Flow> {
     let before = payload.__secrets();
     remember(&before);
     let result = attempt(step, payload).await;
@@ -321,7 +321,12 @@ async fn attempt<P: Payload>(step: &Step<P>, payload: &mut P) -> laravel::Result
     if action {
         ActionProcessing::at(step.name(), payload).dispatch().await?;
     }
-    let flow = step.call(payload).await?;
+    // An action in a durable step runs with its own idempotency key (ADR 0005 D7).
+    let flow = if action {
+        resume(keyed(step.name()), step.call(payload)).await?
+    } else {
+        step.call(payload).await?
+    };
     if action {
         ActionProcessed::at(step.name(), payload).dispatch().await?;
     }
@@ -330,7 +335,7 @@ async fn attempt<P: Payload>(step: &Step<P>, payload: &mut P) -> laravel::Result
 
 /// A listener failed after the run already had an error to return: report that failure,
 /// redacted with every secret the run has seen, and without its causes, which could hold more.
-fn report(dispatched: laravel::Result<()>, secrets: &Secrets) {
+pub(crate) fn report(dispatched: laravel::Result<()>, secrets: &Secrets) {
     if let Err(error) = dispatched {
         let message = secrets.redact(&error.to_string());
         laravel::report(laravel::Error::new(error.status(), ListenerFailed(message)));
@@ -383,7 +388,7 @@ fn redacted(error: &laravel::Error, secrets: &Secrets) -> laravel::Error {
 /// An error Cerebra hands to Laravel: its redacted message only.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-struct Redacted(String);
+pub(crate) struct Redacted(pub(crate) String);
 
 /// A listener's error, as Cerebra reports it: its redacted message only.
 #[derive(Debug, thiserror::Error)]

@@ -42,6 +42,9 @@ pub struct WorkflowInfo {
     pub queue: Option<&'static str>,
     /// With `#[cerebra::workflow(queued)]`, the name of the job `dispatch` sends.
     pub job: Option<&'static str>,
+    /// With `#[cerebra::workflow(durable)]`: `start` runs it as a Laravel workflow named `path`,
+    /// Brain's `$chain = true` (ADR 0005).
+    pub durable: bool,
 }
 
 /// How a queued action is queued.

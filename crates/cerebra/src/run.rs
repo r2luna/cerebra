@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -18,6 +19,10 @@ tokio::task_local! {
     /// The jobs the root run's queued steps produced, pushed together once it commits, so one
     /// failing push can't discard the others (ADR 0004 D4). Shared with nested runs.
     static OUTBOX: Arc<Mutex<Vec<Pending>>>;
+
+    /// Inside a durable step: the step's key and how many times each action has been keyed in
+    /// it, so every action of a run nested in the step gets a key of its own (ADR 0005 D7).
+    static KEYS: Arc<Mutex<StepKeys>>;
 
     /// Every sensitive value the run has seen so far, before and after each step, shared with
     /// nested runs: error messages are redacted with all of them (ADR 0002 D6).
@@ -57,8 +62,19 @@ fn locked(seen: &Mutex<Secrets>) -> std::sync::MutexGuard<'_, Secrets> {
 pub struct CurrentRun {
     /// The workflow's name.
     pub workflow: String,
-    /// The run's ID, a UUID v7.
+    /// The run's ID, a UUID v7. In a durable workflow, Laravel's `RunId`.
     pub run_id: Uuid,
+    /// In a durable workflow's step, an idempotency key for the running action: the same on
+    /// every try and replay of the step, and different for every other action, step and run.
+    /// Pass it to a payment gateway or another API, so a try that runs again after a crash
+    /// doesn't repeat the call (ADR 0005 D7).
+    ///
+    /// An action that is the step gets Laravel's key, `"<run id>:<step name>"`. An action of a
+    /// workflow nested in the step gets `"<step key>/<action>"`, then `#2`, `#3` when the same
+    /// action runs again in the step. `None` outside a durable step, and in a queued job, which
+    /// runs outside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_key: Option<String>,
 }
 
 /// The workflow run the current code executes in, or `None` outside a workflow.
@@ -71,6 +87,57 @@ pub struct CurrentRun {
 #[must_use]
 pub fn current_run() -> Option<CurrentRun> {
     CURRENT.try_with(Clone::clone).ok().flatten()
+}
+
+/// The run a queued job resumes: the current run, without a step key, since the job runs
+/// outside the step (ADR 0005 D7).
+#[doc(hidden)]
+#[must_use]
+pub fn origin() -> Option<CurrentRun> {
+    current_run().map(|run| CurrentRun { step_key: None, ..run })
+}
+
+/// The current run as the action `action` sees it: inside a durable step, with a key of its
+/// own when it doesn't have the step's (ADR 0005 D7).
+pub(crate) fn keyed(action: &'static str) -> Option<CurrentRun> {
+    current_run().map(|mut run| {
+        if run.step_key.is_none() {
+            run.step_key = KEYS
+                .try_with(|keys| keys.lock().unwrap_or_else(PoisonError::into_inner).next(action))
+                .ok();
+        }
+        run
+    })
+}
+
+/// A durable step's key, and the keys handed out to the actions of runs nested in it.
+pub(crate) struct StepKeys {
+    step: String,
+    counts: HashMap<&'static str, u32>,
+}
+
+impl StepKeys {
+    pub(crate) fn new(step: String) -> Self {
+        Self {
+            step,
+            counts: HashMap::new(),
+        }
+    }
+
+    fn next(&mut self, action: &'static str) -> String {
+        let count = self.counts.entry(action).or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            format!("{}/{action}", self.step)
+        } else {
+            format!("{}/{action}#{count}", self.step)
+        }
+    }
+}
+
+/// Run `work` with the durable step's keys.
+pub(crate) fn keyed_step<F: Future>(step: String, work: F) -> impl Future<Output = F::Output> {
+    KEYS.scope(Arc::new(Mutex::new(StepKeys::new(step))), work)
 }
 
 /// The queue of the workflow running now, if it has one.
@@ -126,10 +193,23 @@ impl Scope {
         let run = CurrentRun {
             workflow: self.workflow.to_owned(),
             run_id: self.run_id,
+            step_key: None,
         };
-        let span = tracing::info_span!("cerebra.workflow", workflow = self.workflow, run_id = %self.run_id);
-        let work = OUTBOX.scope(Arc::clone(&self.outbox), work.instrument(span));
-        let work = FALLBACK.scope(self.queue, SEEN.scope(Arc::clone(&self.seen), work));
-        CURRENT.scope(Some(run), work).await
+        let work = OUTBOX.scope(Arc::clone(&self.outbox), work);
+        within(run, self.queue, Arc::clone(&self.seen), work).await
     }
+}
+
+/// Run `work` as part of `run`: inside its span, with [`current_run`], the workflow's queue,
+/// and the secrets it has seen. A durable workflow's step calls it without an outbox, so a run
+/// nested in the step is a root run of its own (ADR 0005 D8).
+pub(crate) fn within<F: Future>(
+    run: CurrentRun,
+    queue: Option<&'static str>,
+    seen: Arc<Mutex<Secrets>>,
+    work: F,
+) -> impl Future<Output = F::Output> {
+    let span = tracing::info_span!("cerebra.workflow", workflow = run.workflow.as_str(), run_id = %run.run_id);
+    let work = FALLBACK.scope(queue, SEEN.scope(seen, work.instrument(span)));
+    CURRENT.scope(Some(run), work)
 }

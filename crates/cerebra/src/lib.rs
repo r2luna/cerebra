@@ -54,6 +54,7 @@
 
 #![warn(missing_docs)]
 
+mod durable;
 mod error;
 pub mod events;
 mod flow;
@@ -120,7 +121,7 @@ pub mod __private {
         crate::runner::run_action(step, payload).await
     }
 
-    pub use crate::run::{defer, fallback_queue};
+    pub use crate::run::{defer, fallback_queue, origin};
     pub use laravel::queue::JobId;
 
     /// Queue one action on its own.
@@ -175,6 +176,40 @@ pub mod __private {
         Sent: Future<Output = laravel::Result<JobId>>,
     {
         crate::runner::dispatch_workflow::<W, F, Sent>(payload, send).await
+    }
+
+    pub use crate::durable::{FAILED, FINISHED, STARTED};
+    pub use laravel::time::ZonedDateTimeArithmetic;
+    pub use laravel::workflow::RunId;
+
+    /// Validate a durable workflow's payload, then start its run with `start`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidPayload`, or the workflow store's error.
+    pub async fn start_durable<W, F, Started, T>(payload: W::Payload, start: F) -> laravel::Result<T>
+    where
+        W: crate::Workflow,
+        F: FnOnce(crate::Stored<W::Payload>) -> Started,
+        Started: std::future::IntoFuture<Output = laravel::Result<T>>,
+    {
+        crate::durable::start::<W, F, Started, T>(payload, start).await
+    }
+
+    /// Run a durable workflow's steps, from its adapter's `handle`.
+    ///
+    /// # Errors
+    ///
+    /// The run's error, redacted.
+    pub async fn drive_durable<W>(
+        run: &laravel::workflow::Run,
+        payload: W::Payload,
+    ) -> laravel::Result<crate::Stored<W::Payload>>
+    where
+        W: crate::Workflow,
+        W::Payload: serde::Serialize + serde::de::DeserializeOwned,
+    {
+        crate::durable::drive::<W>(run, payload).await
     }
 
     /// Run a dispatched workflow in a worker.

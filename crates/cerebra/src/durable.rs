@@ -1,0 +1,477 @@
+//! Durable workflows: every step of a `#[cerebra::workflow(durable)]` is a step of a Laravel
+//! workflow run, recorded with the payload it left, so a resumed run replays it instead of
+//! running it again (ADR 0005).
+//!
+//! Laravel replays `handle` from the top on every advance and fails a run that awaits anything
+//! but an operation on its `Run` (`docs/workflows.md`, "Rules for `handle`"). So the driver
+//! does no I/O of its own: events and actions run inside steps, and between steps it only
+//! reads the payload, which the recorded steps restore the same way on every replay.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use laravel::db::AfterCommitError;
+
+use laravel::workflow::{Run, StepFailed};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::events::{
+    ActionCancelled, ActionError, ActionSkipped, WorkflowError, WorkflowProcessed, WorkflowProcessing,
+};
+use crate::run::{CurrentRun, keyed_step, within};
+use crate::runner::{Redacted, report, run_step, validate};
+use crate::sensitive::Secrets;
+use crate::step::{BoxFuture, Durable};
+use crate::{Flow, Payload, Step, Stored, Workflow};
+
+/// The step that emits `WorkflowProcessing`, before the first action.
+pub const STARTED: &str = "cerebra:processing";
+/// The step that emits `WorkflowProcessed`, after the last action.
+pub const FINISHED: &str = "cerebra:processed";
+/// The step that emits `WorkflowError`, once a step has failed for good.
+pub const FAILED: &str = "cerebra:failed";
+
+/// Validate the payload, then start a run of the durable workflow's adapter with `start`.
+pub(crate) async fn start<W, F, Started, T>(payload: W::Payload, start: F) -> laravel::Result<T>
+where
+    W: Workflow,
+    F: FnOnce(Stored<W::Payload>) -> Started,
+    Started: std::future::IntoFuture<Output = laravel::Result<T>>,
+{
+    validate(W::NAME, &payload).await?;
+    start(Stored(payload)).await
+}
+
+/// Run `W` as a durable workflow, from its adapter's `handle`.
+///
+/// Returns the final payload, which Laravel keeps encrypted as the run's output. Every error
+/// handed back is redacted with the secrets the run has seen, since Laravel stores it with
+/// the failed step and the failed run (ADR 0002 D7).
+pub(crate) async fn drive<W>(run: &Run, payload: W::Payload) -> laravel::Result<Stored<W::Payload>>
+where
+    W: Workflow,
+    W::Payload: Serialize + DeserializeOwned,
+{
+    let mut durable = Driver::new(run, W::NAME, W::QUEUE, &payload.__secrets());
+    match chain(&mut durable, &W::steps(), payload).await {
+        Ok(payload) => durable.finish().await.map(|()| Stored(payload)),
+        Err(error) => Err(durable.fail(error).await),
+    }
+}
+
+/// Every step, in order, each recorded with the payload it left.
+async fn chain<P>(durable: &mut Driver<'_>, steps: &[Step<P>], mut payload: P) -> laravel::Result<P>
+where
+    P: Payload + Serialize + DeserializeOwned,
+{
+    durable.announce(STARTED, durable.processing()).await?;
+    for (index, step) in steps.iter().enumerate() {
+        let name = durable.name(step.name());
+        // `run_if` is a pure function of the payload, which replays the same way (ADR 0001 Q5).
+        if step.should_skip(&payload) {
+            let skipped = async { ActionSkipped::at(step.name(), &payload).dispatch().await };
+            durable.announce(&name, Box::pin(skipped)).await?;
+            continue;
+        }
+        let next = steps.get(index + 1).map(Step::name);
+        let options = step.durable();
+        let limit = options.timeout.map(|timeout| exact(timeout()));
+        let work = act(durable.scope(), step.inline(), payload, next, limit);
+        let recorded = durable.step(name, options, Box::pin(work)).await?;
+        payload = restore(recorded.payload)?;
+        durable.saw(&payload.__secrets());
+        durable.follow(recorded.follow_up);
+        if recorded.cancelled {
+            break;
+        }
+    }
+    Ok(payload)
+}
+
+/// One action's work in its step: its own transaction, its events, and an error redacted
+/// with every secret the run has seen before Laravel records it.
+///
+/// Every try emits `ActionProcessing`, then `ActionProcessed` or `ActionError`: a panic or a
+/// timeout, which never reach `run_step`'s own `ActionError`, emit it here (ADR 0005 D2).
+async fn act<P>(
+    scope: Scope,
+    step: Step<P>,
+    mut payload: P,
+    next: Option<&'static str>,
+    limit: Option<Duration>,
+) -> laravel::Result<Recorded>
+where
+    P: Payload + Serialize,
+{
+    let seen = Arc::clone(&scope.seen);
+    let work = async {
+        let transaction = laravel::db::transaction(async |_| {
+            let flow = run_step(&step, &mut payload).await?;
+            if flow == Flow::Cancel
+                && let Some(next) = next
+            {
+                ActionCancelled::at(next, &payload).dispatch().await?;
+            }
+            Ok(flow)
+        });
+        let tried = limited(limit, Caught(Box::pin(transaction))).await;
+        if let Tried::Interrupted(error) = &tried {
+            let secrets = locked(&seen).clone();
+            report(
+                ActionError::at(step.name(), error, &payload, &secrets).dispatch().await,
+                &secrets,
+            );
+        }
+        tried
+    };
+    let tried = scope.enter(Box::pin(work)).await;
+    let settled = settled(tried, &locked(&seen))?;
+    Ok(Recorded {
+        payload: serde_json::to_value(Stored(&payload))?,
+        cancelled: settled.cancelled,
+        follow_up: settled.follow_up,
+    })
+}
+
+/// A step's payload, restored from what it recorded.
+fn restore<P: DeserializeOwned>(recorded: Value) -> laravel::Result<P> {
+    Ok(serde_json::from_value::<Stored<P>>(recorded)?.0)
+}
+
+/// What a durable step records: the payload it left, encrypted, whether it cancelled the
+/// workflow, and the redacted failure of its after-commit work, if any (ADR 0005 D4).
+#[derive(Serialize, Deserialize)]
+struct Recorded {
+    payload: Value,
+    #[serde(default)]
+    cancelled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow_up: Option<FollowUp>,
+}
+
+/// A step's transaction committed, but its after-commit work failed: the step is recorded and
+/// never runs again, and the run fails once every step has run, with `committed: true`, as a
+/// plain run does (ADR 0005 D4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FollowUp {
+    status: u16,
+    message: String,
+}
+
+/// The error a run fails with when after-commit work of its steps failed: its data is
+/// committed.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Committed(String);
+
+/// How one try of an action ended: it returned, or it panicked or timed out, which `limited`
+/// turns into an error.
+enum Tried {
+    Done(laravel::Result<Flow>),
+    Interrupted(laravel::Error),
+}
+
+/// A try's outcome, as its step records it.
+struct Settled {
+    cancelled: bool,
+    follow_up: Option<FollowUp>,
+}
+
+/// Run a try within the action's `timeout`. Cerebra applies the timeout itself, not Laravel,
+/// so a try that times out still emits `ActionError` (ADR 0005 D6).
+async fn limited(limit: Option<Duration>, work: Caught<'_>) -> Tried {
+    let caught = match limit {
+        Some(limit) => match tokio::time::timeout(limit, work).await {
+            Ok(caught) => caught,
+            Err(_) => {
+                return Tried::Interrupted(laravel::Error::msg(format!(
+                    "the step ran longer than its timeout of {}",
+                    laravel::time::ExactDuration::from(limit)
+                )));
+            }
+        },
+        None => work.await,
+    };
+    match caught {
+        Ok(result) => Tried::Done(result),
+        Err(panic) => Tried::Interrupted(laravel::Error::msg(format!("the step panicked: {panic}"))),
+    }
+}
+
+/// How long `span` is from now, as Laravel measures a step's timeout.
+fn exact(span: laravel::time::ZonedDateTimeArithmetic) -> Duration {
+    let now = laravel::now();
+    now.checked_add(span)
+        .ok()
+        .and_then(|later| Duration::try_from(later.timestamp().duration_since(now.timestamp())).ok())
+        .unwrap_or(Duration::MAX)
+}
+
+/// One advance of a durable run. Not generic, so one copy serves every payload type.
+struct Driver<'r> {
+    run: &'r Run,
+    workflow: &'static str,
+    queue: Option<&'static str>,
+    run_id: Uuid,
+    seen: Arc<Mutex<Secrets>>,
+    names: HashMap<&'static str, u32>,
+    follow_ups: Vec<FollowUp>,
+}
+
+impl<'r> Driver<'r> {
+    fn new(run: &'r Run, workflow: &'static str, queue: Option<&'static str>, secrets: &Secrets) -> Self {
+        Self {
+            run,
+            workflow,
+            queue,
+            run_id: run.id().to_string().parse().unwrap_or_default(),
+            seen: Arc::new(Mutex::new(secrets.clone())),
+            names: HashMap::new(),
+            follow_ups: Vec::new(),
+        }
+    }
+
+    /// Keep a recorded step's after-commit failure, to fail the run with once every step ran.
+    fn follow(&mut self, follow_up: Option<FollowUp>) {
+        self.follow_ups.extend(follow_up);
+    }
+
+    /// The step name of the next step for `action`: its name, then `name#2`, `name#3`, … for
+    /// the same action further down the list, since Laravel needs unique names (ADR 0005 D3).
+    fn name(&mut self, action: &'static str) -> String {
+        let count = self.names.entry(action).or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            action.to_owned()
+        } else {
+            format!("{action}#{count}")
+        }
+    }
+
+    /// Add a replayed step's secrets to the run's.
+    fn saw(&self, secrets: &Secrets) {
+        locked(&self.seen).merge(secrets);
+    }
+
+    fn secrets(&self) -> Secrets {
+        locked(&self.seen).clone()
+    }
+
+    /// What a step's work runs in: the run, its queue and its secrets. The step's key is read
+    /// when the work starts, from inside Laravel's step.
+    fn scope(&self) -> Scope {
+        Scope {
+            workflow: self.workflow,
+            run_id: self.run_id,
+            queue: self.queue,
+            seen: Arc::clone(&self.seen),
+        }
+    }
+
+    fn processing(&self) -> BoxFuture<'static, laravel::Result<()>> {
+        let event = WorkflowProcessing {
+            workflow: self.workflow,
+            run_id: self.run_id,
+            parent_run_id: None,
+        };
+        Box::pin(event.dispatch())
+    }
+
+    /// A step that only emits an event; replay doesn't emit it again. It has one try, so a
+    /// failing listener fails the run at once, as in a plain run, instead of dispatching the
+    /// event again to the listeners that succeeded. Its error, or panic, is redacted like an
+    /// action's (ADR 0005 D2, D9).
+    async fn announce(&self, name: &str, event: BoxFuture<'_, laravel::Result<()>>) -> laravel::Result<()> {
+        let seen = Arc::clone(&self.seen);
+        let work = Box::pin(async move {
+            let caught = Caught(Box::pin(async move { event.await.map(|()| Flow::Continue) })).await;
+            announced(caught, &locked(&seen))
+        });
+        self.run.step(name, self.scope().enter(work)).tries(1).await
+    }
+
+    /// An action's step, with the action's retry and backoff, after a queued action's delay
+    /// (ADR 0005 D5, D6). The timeout is applied by the work itself (`limited`).
+    async fn step(
+        &self,
+        name: String,
+        options: Durable,
+        work: BoxFuture<'static, laravel::Result<Recorded>>,
+    ) -> laravel::Result<Recorded> {
+        if let Some(delay) = options.delay {
+            self.run.sleep(delay()).named(format!("{name}:delay")).await?;
+        }
+        let mut step = self.run.step(name, work);
+        if let Some(tries) = options.tries {
+            step = step.tries(tries);
+        }
+        if let Some(backoff) = options.backoff {
+            step = step.backoff(backoff());
+        }
+        step.await
+    }
+
+    /// Emit `WorkflowProcessed`, then fail the run if after-commit work of a step failed, as a
+    /// plain run does once its transaction committed (ADR 0005 D4).
+    async fn finish(&self) -> laravel::Result<()> {
+        let event = WorkflowProcessed {
+            workflow: self.workflow,
+            run_id: self.run_id,
+        };
+        let finished = match self.announce(FINISHED, Box::pin(event.dispatch())).await {
+            Ok(()) => self.committed(),
+            Err(error) => Err(error),
+        };
+        match finished {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.fail(error).await),
+        }
+    }
+
+    /// The after-commit failures of the steps, as one error, or none.
+    fn committed(&self) -> laravel::Result<()> {
+        let Some(first) = self.follow_ups.first() else {
+            return Ok(());
+        };
+        let messages: Vec<&str> = self
+            .follow_ups
+            .iter()
+            .map(|follow_up| follow_up.message.as_str())
+            .collect();
+        Err(laravel::Error::new(first.status, Committed(messages.join("; "))))
+    }
+
+    /// The run failed: emit `WorkflowError` in a step of its own when a step failed for good,
+    /// and return the error redacted for Laravel's failed run.
+    async fn fail(&self, error: laravel::Error) -> laravel::Error {
+        let secrets = self.secrets();
+        let failed_step = error.downcast_ref::<StepFailed>().map(StepFailed::step);
+        let committed = error.is::<Committed>();
+        if failed_step.is_some() || committed {
+            let event = WorkflowError {
+                workflow: self.workflow,
+                run_id: self.run_id,
+                status: error.status().as_u16(),
+                message: secrets.redact(&error.to_string()),
+                committed: committed || failed_step == Some(FINISHED),
+            };
+            let reported = secrets.clone();
+            let announced = async move {
+                report(event.dispatch().await, &reported);
+                Ok(())
+            };
+            // A failing listener is reported, as in a plain run; a panicking one fails this
+            // step, redacted, and the run fails with its own error either way.
+            let _ = self.announce(FAILED, Box::pin(announced)).await;
+        }
+        handed(error, &secrets)
+    }
+}
+
+/// The context of one step's work.
+struct Scope {
+    workflow: &'static str,
+    run_id: Uuid,
+    queue: Option<&'static str>,
+    seen: Arc<Mutex<Secrets>>,
+}
+
+impl Scope {
+    /// Run `work` as part of the durable run, with the step's idempotency key (ADR 0005 D7).
+    fn enter<'a, T: 'a>(self, work: BoxFuture<'a, T>) -> BoxFuture<'a, T> {
+        Box::pin(async move {
+            let key = laravel::workflow::current_step().key().to_owned();
+            let run = CurrentRun {
+                workflow: self.workflow.to_owned(),
+                run_id: self.run_id,
+                step_key: Some(key.clone()),
+            };
+            keyed_step(key, within(run, self.queue, self.seen, work)).await
+        })
+    }
+}
+
+/// An action's try as its step records it: whether it cancelled the workflow and whether its
+/// after-commit work failed, or its error (or its panic, or its timeout) redacted for
+/// Laravel's step record.
+fn settled(tried: Tried, secrets: &Secrets) -> laravel::Result<Settled> {
+    let error = match tried {
+        Tried::Done(Ok(flow)) => {
+            return Ok(Settled {
+                cancelled: flow == Flow::Cancel,
+                follow_up: None,
+            });
+        }
+        // Committed: retrying would repeat the step's writes (ADR 0005 D4).
+        Tried::Done(Err(error)) if error.is::<AfterCommitError>() => {
+            return Ok(Settled {
+                cancelled: false,
+                follow_up: Some(FollowUp {
+                    status: error.status().as_u16(),
+                    message: secrets.redact(&format!("{error:#}")),
+                }),
+            });
+        }
+        Tried::Done(Err(error)) | Tried::Interrupted(error) => error,
+    };
+    Err(handed(error, secrets))
+}
+
+/// An event step's outcome, its error or panic redacted.
+fn announced(caught: Result<laravel::Result<Flow>, String>, secrets: &Secrets) -> laravel::Result<()> {
+    match caught {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(error)) => Err(handed(error, secrets)),
+        Err(panic) => Err(handed(
+            laravel::Error::msg(format!("the step panicked: {panic}")),
+            secrets,
+        )),
+    }
+}
+
+/// `error` as Cerebra hands it to Laravel's workflow engine, which stores `{error:#}`, causes
+/// included (ADR 0002 D7). An error that holds no secret is handed over as it is, so Laravel
+/// still sees `workflow::fatal`, `workflow::retry_after` and `StepFailed`; one that does is
+/// replaced with its redacted text and status, and loses them (ADR 0005 D9).
+pub(crate) fn handed(error: laravel::Error, secrets: &Secrets) -> laravel::Error {
+    let full = format!("{error:#}");
+    let clean = secrets.redact(&full);
+    if clean == full {
+        error
+    } else {
+        laravel::Error::new(error.status(), Redacted(clean))
+    }
+}
+
+fn locked(seen: &Mutex<Secrets>) -> std::sync::MutexGuard<'_, Secrets> {
+    seen.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A step's work that turns a panic into an error, so Laravel never records a panic message,
+/// which could quote a secret, unredacted. Not generic: one copy serves every payload type.
+struct Caught<'a>(BoxFuture<'a, laravel::Result<Flow>>);
+
+impl Future for Caught<'_> {
+    type Output = Result<laravel::Result<Flow>, String>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let work = self.0.as_mut();
+        match std::panic::catch_unwind(AssertUnwindSafe(|| work.poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Err(panic) => Poll::Ready(Err(panic
+                .downcast_ref::<&str>()
+                .map(ToString::to_string)
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_default())),
+        }
+    }
+}

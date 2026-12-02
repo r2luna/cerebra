@@ -2,6 +2,8 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use laravel::time::ZonedDateTimeArithmetic;
+
 use crate::Flow;
 
 /// A boxed, sendable future: what a type-erased step returns.
@@ -32,7 +34,21 @@ pub struct Step<P: 'static> {
     name: &'static str,
     kind: StepKind,
     call: Call<P>,
+    /// The call a durable workflow makes: for a queued action, the action itself (ADR 0005 D5).
+    inline: Call<P>,
     run_if: Option<fn(&P) -> bool>,
+    durable: Durable,
+}
+
+/// How a durable workflow runs a step: Laravel's retry, backoff and timeout options, and a
+/// queued action's delay (ADR 0005 D6). A plain workflow ignores them.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Durable {
+    pub(crate) tries: Option<u32>,
+    pub(crate) backoff: Option<fn() -> Vec<ZonedDateTimeArithmetic>>,
+    pub(crate) timeout: Option<fn() -> ZonedDateTimeArithmetic>,
+    pub(crate) delay: Option<fn() -> ZonedDateTimeArithmetic>,
 }
 
 impl<P> Step<P> {
@@ -43,8 +59,52 @@ impl<P> Step<P> {
             name,
             kind,
             call,
+            inline: call,
             run_if: None,
+            durable: Durable {
+                tries: None,
+                backoff: None,
+                timeout: None,
+                delay: None,
+            },
         }
+    }
+
+    /// A queued action: `call` queues it, `inline` runs it, in a durable workflow (ADR 0005 D5).
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __queued(name: &'static str, call: Call<P>, inline: Call<P>) -> Self {
+        let mut step = Self::__new(name, StepKind::Queued, call);
+        step.inline = inline;
+        step
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __tries(mut self, tries: u32) -> Self {
+        self.durable.tries = Some(tries);
+        self
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __backoff(mut self, backoff: fn() -> Vec<ZonedDateTimeArithmetic>) -> Self {
+        self.durable.backoff = Some(backoff);
+        self
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __timeout(mut self, timeout: fn() -> ZonedDateTimeArithmetic) -> Self {
+        self.durable.timeout = Some(timeout);
+        self
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __delay(mut self, delay: fn() -> ZonedDateTimeArithmetic) -> Self {
+        self.durable.delay = Some(delay);
+        self
     }
 
     /// Run the step only when `predicate` returns `true`; otherwise emit
@@ -81,6 +141,24 @@ impl<P> Step<P> {
 
     pub(crate) fn call<'a>(&self, payload: &'a mut P) -> BoxFuture<'a, laravel::Result<Flow>> {
         (self.call)(payload)
+    }
+
+    /// The step as a durable workflow runs it: a queued action becomes an action that runs
+    /// in the step, with its events (ADR 0005 D5).
+    pub(crate) const fn inline(self) -> Self {
+        let kind = match self.kind {
+            StepKind::Queued => StepKind::Action,
+            kind => kind,
+        };
+        Self {
+            kind,
+            call: self.inline,
+            ..self
+        }
+    }
+
+    pub(crate) const fn durable(&self) -> Durable {
+        self.durable
     }
 }
 

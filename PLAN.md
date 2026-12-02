@@ -329,14 +329,22 @@ Application::configure()
 
     Every fixed guarantee is shown by a sabotage that makes its test fail. 32 queue tests.
 
-### Phase 4: Chained and durable workflows
-- `#[cerebra::workflow(durable)]` (replaces `$chain = true`). Each action becomes
-  `run.step("<action name>", …)`, with stable step names from the registry.
-- Document the replay rule: I/O happens only inside actions, never in `steps()`.
-- Step outputs are the payload as `Stored<P>` (never `snapshot()`); unique step names
-  (`action`, `action#2`); events inside steps; default `.purge_when_finished()` because
-  payloads are stored; errors handed to Laravel are redacted (ADR 0002 D7).
-- Tests use `workflow::fake()` / `app.workflow(..)`.
+### Phase 4: Chained and durable workflows — **done, see ADR 0005**
+- `#[cerebra::workflow(durable, name = "…")]` (replaces `$chain = true`) generates a concrete
+  Laravel `#[workflow]` adapter, `<Workflow>Durable { payload: Stored<P> }`, and
+  `<Workflow>::start(payload)`. The generic driver `durable::drive::<W>` sits behind it.
+- Each action is `run.step("<action name>", …)`, and repeats are `name#2`, `name#3`. Events
+  are emitted inside steps (`cerebra:processing`, `cerebra:processed`, `cerebra:failed`).
+  `run_if` is pure, and the replay rule is that I/O happens only inside actions.
+- Step outputs are the payload as `Stored<P>` (never `snapshot()`). Errors handed to Laravel
+  are redacted (ADR 0002 D7), and this is asserted on the real workflow rows.
+- Queued actions become steps (their `delay` is a sleep). This closes ADR 0004's crash window.
+- `tries`, `backoff` and `timeout` are per-action step options. `CurrentRun::step_key` is an
+  idempotency key per action. `start_with` takes Laravel's start options after validation.
+- **Changed from the original plan:** no default `.purge_when_finished()`. Payloads are
+  already encrypted, and purged failed runs can't be retried (ADR 0005 D10).
+- Tests use `workflow::fake()` / `app.workflow(..)`. One crash-and-resume test uses a real
+  worker.
 
 ### Phase 5: Config and provider
 - `CerebraConfig` section and `CerebraServiceProvider`

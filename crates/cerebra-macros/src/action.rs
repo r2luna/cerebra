@@ -7,9 +7,13 @@ use syn::{FnArg, Ident, ItemFn, Pat, ReturnType, Type, Visibility};
 
 use crate::options;
 
-/// Options of `#[cerebra::action]`; all but `run_if` are for queued actions (ADR 0004).
-const OPTIONS: &[&str] = &["run_if", "queued!", "queue", "delay", "tries", "backoff", "name"];
-const QUEUED_ONLY: &[&str] = &["queue", "delay", "tries", "backoff", "name"];
+/// Options of `#[cerebra::action]`. `queue`, `delay` and `name` are for queued actions (ADR
+/// 0004); `tries`, `backoff` and `timeout` apply to a queued action's job and to the action's
+/// step in a durable workflow (ADR 0005 D6).
+const OPTIONS: &[&str] = &[
+    "run_if", "queued!", "queue", "delay", "tries", "backoff", "timeout", "name",
+];
+const QUEUED_ONLY: &[&str] = &["queue", "delay", "name"];
 
 pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let options = options::parse(attribute, OPTIONS, "action")?;
@@ -31,6 +35,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
         quote_spanned!(predicate.span()=> .run_if(#predicate))
     });
     let conditional = run_if.is_some();
+    let durable = durable_options(&options);
     let call_output = match &signature.output {
         ReturnType::Default => quote!(()),
         ReturnType::Type(_, output) => quote!(#output),
@@ -50,9 +55,11 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     } else {
         None
     };
-    let (kind, step_call) = match &queuing {
-        Some(queuing) => (quote!(Queued), queuing.enqueue.clone()),
-        None => (quote!(Action), call.clone()),
+    let new_step = if let Some(queuing) = &queuing {
+        let enqueue = &queuing.enqueue;
+        quote!(::cerebra::Step::__queued(#ident::NAME, #enqueue, #call))
+    } else {
+        quote!(::cerebra::Step::__new(#ident::NAME, ::cerebra::StepKind::Action, #call))
     };
     let queued_items = queuing
         .as_ref()
@@ -82,7 +89,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
         #[must_use]
         #[allow(dead_code)]
         #vis fn #step() -> ::cerebra::Step<#payload> {
-            ::cerebra::Step::__new(#ident::NAME, ::cerebra::StepKind::#kind, #step_call) #run_if
+            #new_step #durable #run_if
         }
 
         /// The action as a step that runs in this process, even for a queued action: `run`
@@ -196,6 +203,45 @@ fn queued_options(
     Ok(())
 }
 
+/// The durable step's options: `tries`, `backoff`, `timeout` and a queued action's `delay`,
+/// as Laravel's step and sleep take them (ADR 0005 D6). Each value is evaluated when the step
+/// runs, with `laravel::time::ToSpan` in scope, as in a job's attribute.
+fn durable_options(options: &options::Options) -> TokenStream {
+    let mut setters = Vec::new();
+    if let Some(option) = options.value("tries") {
+        let tries = &option.value;
+        setters.push(quote_spanned!(tries.span()=> .__tries(#tries)));
+    }
+    if let Some(option) = options.value("backoff") {
+        let delays: Vec<&syn::Expr> = match &option.value {
+            syn::Expr::Array(array) => array.elems.iter().collect(),
+            delay => vec![delay],
+        };
+        let value = &option.value;
+        setters.push(quote_spanned! {value.span()=>
+            .__backoff(|| {
+                #[allow(unused_imports)]
+                use ::laravel::time::ToSpan as _;
+                ::std::vec![#(::core::convert::Into::<::cerebra::__private::ZonedDateTimeArithmetic>::into(#delays)),*]
+            })
+        });
+    }
+    for key in ["timeout", "delay"] {
+        if let Some(option) = options.value(key) {
+            let value = &option.value;
+            let setter = format_ident!("__{key}");
+            setters.push(quote_spanned! {value.span()=>
+                .#setter(|| {
+                    #[allow(unused_imports)]
+                    use ::laravel::time::ToSpan as _;
+                    ::core::convert::Into::<::cerebra::__private::ZonedDateTimeArithmetic>::into(#value)
+                })
+            });
+        }
+    }
+    quote!(#(#setters)*)
+}
+
 /// What a queued action adds: a concrete job, and the functions that queue it (ADR 0004).
 struct Queuing {
     job: Ident,
@@ -218,7 +264,7 @@ impl Queuing {
             let queue = options::string(option)?;
             job_options.push(quote!(queue = #queue));
         }
-        for key in ["tries", "backoff"] {
+        for key in ["tries", "backoff", "timeout"] {
             if let Some(option) = options.value(key) {
                 let (path, value) = (&option.path, &option.value);
                 job_options.push(quote!(#path = #value));
@@ -313,7 +359,7 @@ impl Queuing {
                 ::cerebra::__private::queued(#ident::NAME, payload, queue).await?;
                 let job = #job {
                     payload: ::cerebra::Stored(::core::clone::Clone::clone(payload)),
-                    run: ::cerebra::current_run(),
+                    run: ::cerebra::__private::origin(),
                 };
                 ::core::result::Result::Ok((job, queue))
             }
@@ -525,6 +571,7 @@ mod tests {
                 delay = 10.minutes(),
                 tries = 3,
                 backoff = [1.seconds()],
+                timeout = 30.seconds(),
                 name = "mail.send"
             ),
             quote!(
@@ -533,11 +580,21 @@ mod tests {
         );
         assert!(output.contains("pub struct SendReceiptJob"), "{output}");
         assert!(
-            output.contains("job (name = \"mail.send\" , queue = \"mail\" , tries = 3 , backoff = [1 . seconds ()])"),
+            output.contains(
+                "job (name = \"mail.send\" , queue = \"mail\" , tries = 3 , backoff = [1 . seconds ()] , timeout = 30 . seconds ())"
+            ),
             "{output}"
         );
         assert!(output.contains(". delay ({"), "{output}");
-        assert!(output.contains("StepKind :: Queued"), "{output}");
+        assert!(
+            output.contains(
+                "Step :: __queued (send_receipt :: NAME , __cerebra_enqueue_send_receipt , __cerebra_call_send_receipt)"
+            ),
+            "{output}"
+        );
+        for setter in [". __tries (3)", ". __backoff (||", ". __timeout (||", ". __delay (||"] {
+            assert!(output.contains(setter), "{setter}: {output}");
+        }
         assert!(output.contains("Some (\"mail\") . or_else"), "{output}");
         assert!(output.contains("use super :: SendReceiptJob as Job"), "{output}");
         assert!(output.contains("async fn handle (self)"), "{output}");
@@ -555,6 +612,24 @@ mod tests {
         assert!(plain.contains("job ()"), "{plain}");
         assert!(plain.contains("None . or_else"), "{plain}");
         assert!(!plain.contains(". delay"), "{plain}");
+    }
+
+    #[test]
+    fn a_plain_action_takes_durable_step_options() {
+        let output = expanded(
+            quote!(tries = 5, backoff = 10.seconds(), timeout = 1.minutes()),
+            quote!(
+                async fn charge(order: &mut Order) {}
+            ),
+        );
+        assert!(
+            output.contains("StepKind :: Action , __cerebra_call_charge) . __tries (5)"),
+            "{output}"
+        );
+        assert!(output.contains("(10 . seconds ())"), "{output}");
+        assert!(output.contains(". __timeout (||"), "{output}");
+        assert!(!output.contains(". __delay"), "{output}");
+        assert!(!output.contains("ChargeJob"), "{output}");
     }
 
     #[test]

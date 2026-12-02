@@ -1,4 +1,4 @@
-error: unknown `#[cerebra::action]` option: expected `run_if` or `queued` or `queue` or `delay` or `tries` or `backoff` or `name`
+error: unknown `#[cerebra::action]` option: expected `run_if` or `queued` or `queue` or `delay` or `tries` or `backoff` or `timeout` or `name`
  --> tests/ui/action_unknown_option.rs:4:19
   |
 4 | #[cerebra::action(queued = true)]

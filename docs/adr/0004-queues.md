@@ -93,7 +93,8 @@ applied with `PendingDispatch::delay` at every dispatch, from a workflow or stan
       commit (`nothing_is_sent_before_commit`).
   - **Not a durable outbox.** The jobs wait in memory until the commit, like Laravel's own
     after-commit work; a crash between the commit and the push loses them. Durable delivery
-    is the durable-workflow path (Phase 4).
+    is the durable-workflow path: there, queued actions are recorded steps, which closes
+    this window ([ADR 0005](0005-durable.md) D5).
 - **`run_if` is checked before dispatch**: Brain's `Action::dispatch` override. In a workflow
   the step is skipped with `ActionSkipped`; `<action>::dispatch` returns `Ok(None)` and also
   emits `ActionSkipped`. Brain's standalone dispatch returns `null` silently; the event is

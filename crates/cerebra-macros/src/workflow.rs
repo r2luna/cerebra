@@ -7,7 +7,7 @@ use syn::{Item, ItemStruct};
 use crate::options;
 
 pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let options = options::parse(attribute, &["name", "queue", "queued!"], "workflow")?;
+    let options = options::parse(attribute, &["name", "queue", "queued!", "durable!"], "workflow")?;
     let structure = match syn::parse2::<Item>(item)? {
         Item::Struct(structure) => structure,
         other => {
@@ -42,6 +42,11 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     } else {
         (quote!(), quote!(::core::option::Option::None))
     };
+    let durable_items = match options.flag("durable") {
+        Some(flag) => durable(ident, &payload, flag, &options, explicit_name.as_ref(), queue.as_ref())?,
+        None => quote!(),
+    };
+    let is_durable = options.flag("durable").is_some();
 
     Ok(quote! {
         #structure
@@ -52,6 +57,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
         }
 
         #job_items
+
+        #durable_items
 
         impl #ident {
             /// The workflow's stable name, used in events, logs and `cerebra:show`.
@@ -87,6 +94,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
                 steps: ::cerebra::__private::steps::<#ident>,
                 queue: #queue_const,
                 job: #job_name,
+                durable: #is_durable,
             }
         }
     })
@@ -145,6 +153,92 @@ fn dispatchable(
         items,
         quote!(::core::option::Option::Some(<#job as ::laravel::queue::Job>::NAME)),
     )
+}
+
+/// `#[cerebra::workflow(durable)]`, Brain's `$chain = true`: a concrete Laravel workflow, the
+/// adapter, whose `handle` runs every step as a recorded step of a Laravel run (ADR 0005 D1).
+/// Laravel finds a run's workflow by name, so the name must be explicit and stable.
+fn durable(
+    ident: &syn::Ident,
+    payload: &TokenStream,
+    flag: &syn::Path,
+    options: &options::Options,
+    name: Option<&syn::LitStr>,
+    queue: Option<&syn::LitStr>,
+) -> syn::Result<TokenStream> {
+    if let Some(queued) = options.flag("queued") {
+        return Err(syn::Error::new_spanned(
+            queued,
+            "a workflow is `durable` or `queued`, not both: a durable run already advances in queue workers",
+        ));
+    }
+    let Some(name) = name else {
+        return Err(syn::Error::new_spanned(
+            flag,
+            "a durable workflow needs a stable name, such as `#[cerebra::workflow(durable, name = \"users.register\")]`: \
+             Laravel finds a run's workflow by name, so a run in flight would be lost if the type moved",
+        ));
+    };
+    let adapter = format_ident!("{ident}Durable");
+    let mut workflow_options = vec![quote!(name = #name)];
+    if let Some(queue) = queue {
+        workflow_options.push(quote!(queue = #queue));
+    }
+    let doc = format!("The Laravel workflow that runs the [`{ident}`] workflow durably, step by step.");
+    Ok(quote! {
+        #[doc = #doc]
+        #[derive(::laravel::queue::Queueable)]
+        pub struct #adapter {
+            /// The payload, its sensitive values encrypted (ADR 0002 D5).
+            pub payload: ::cerebra::Stored<#payload>,
+        }
+
+        #[::laravel::workflow::workflow(#(#workflow_options),*)]
+        impl #adapter {
+            async fn handle(
+                self,
+                run: &::laravel::workflow::Run,
+            ) -> ::laravel::Result<::cerebra::Stored<#payload>> {
+                ::cerebra::__private::drive_durable::<#ident>(run, self.payload.0).await
+            }
+        }
+
+        impl #ident {
+            /// Validate the payload and start a durable run: each step runs once in a queue
+            /// worker, recorded with the payload it leaves, and a resumed run replays the
+            /// recorded steps instead of running them again.
+            ///
+            /// # Errors
+            ///
+            /// Returns `cerebra::Error::InvalidPayload` when the payload fails validation, and
+            /// otherwise the workflow store's error.
+            pub async fn start(payload: #payload) -> ::laravel::Result<::cerebra::__private::RunId> {
+                Self::start_with(payload, |start| start).await
+            }
+
+            /// Like `start`, with Laravel's start options: `options` receives the
+            /// `PendingStart` to configure, as in
+            /// `start_with(payload, |start| start.unique("orders.42").purge_when_finished())`.
+            /// The payload is validated first, with its rule messages redacted, as `start` does.
+            ///
+            /// # Errors
+            ///
+            /// Returns `cerebra::Error::InvalidPayload` when the payload fails validation, and
+            /// otherwise the workflow store's error.
+            pub async fn start_with<Pending, Output>(
+                payload: #payload,
+                options: impl ::core::ops::FnOnce(::laravel::workflow::PendingStart<#adapter>) -> Pending,
+            ) -> ::laravel::Result<Output>
+            where
+                Pending: ::core::future::IntoFuture<Output = ::laravel::Result<Output>>,
+            {
+                ::cerebra::__private::start_durable::<Self, _, _, _>(payload, |payload| {
+                    options(#adapter { payload }.start())
+                })
+                .await
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -210,6 +304,47 @@ mod tests {
     }
 
     #[test]
+    fn a_durable_workflow_gets_an_adapter_and_start() {
+        let output = expand(
+            quote!(durable, name = "orders.place", queue = "workflows"),
+            quote!(
+                struct Place;
+            ),
+        )
+        .unwrap()
+        .to_string();
+        assert!(output.contains("pub struct PlaceDurable"), "{output}");
+        assert!(
+            output.contains("workflow (name = \"orders.place\" , queue = \"workflows\")"),
+            "{output}"
+        );
+        assert!(output.contains("drive_durable :: < Place >"), "{output}");
+        assert!(output.contains("pub async fn start"), "{output}");
+        assert!(output.contains("pub async fn start_with"), "{output}");
+        assert!(output.contains("durable : true"), "{output}");
+        assert!(!output.contains("PlaceJob"), "{output}");
+
+        let plain = expand(
+            quote!(durable, name = "orders.place"),
+            quote!(
+                struct Place;
+            ),
+        )
+        .unwrap()
+        .to_string();
+        assert!(plain.contains("workflow (name = \"orders.place\")"), "{plain}");
+        let not_durable = expand(
+            quote!(),
+            quote!(
+                struct Place;
+            ),
+        )
+        .unwrap()
+        .to_string();
+        assert!(not_durable.contains("durable : false"), "{not_durable}");
+    }
+
+    #[test]
     fn invalid_workflows_have_actionable_errors() {
         for (attribute, item, expected) in [
             (
@@ -217,7 +352,21 @@ mod tests {
                 quote!(
                     struct W;
                 ),
-                "expected `name` or `queue` or `queued`",
+                "expected `name` or `queue` or `queued` or `durable`",
+            ),
+            (
+                quote!(durable),
+                quote!(
+                    struct W;
+                ),
+                "needs a stable name",
+            ),
+            (
+                quote!(durable, queued, name = "w"),
+                quote!(
+                    struct W;
+                ),
+                "`durable` or `queued`, not both",
             ),
             (
                 quote!(queue = 1),

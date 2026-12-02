@@ -1,0 +1,5 @@
+error: a durable workflow needs a stable name, such as `#[cerebra::workflow(durable, name = "users.register")]`: Laravel finds a run's workflow by name, so a run in flight would be lost if the type moved
+ --> tests/ui/workflow_durable_without_name.rs:7:21
+  |
+7 | #[cerebra::workflow(durable)]
+  |                     ^^^^^^^
