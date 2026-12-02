@@ -669,10 +669,10 @@ mod plain;
             "pub mod a;\npub mod b;\npub mod c;\n\nfn main() {}\n"
         );
         assert_eq!(scan("").insert("", &[], "x"), "pub mod x;\n");
-        let source = "#[path = \"l.rs\"]\npub mod logic;\npub mod workflows;\n";
+        let source = "#[path = \"l.rs\"]\npub mod logic;\npub mod procedures;\n";
         assert_eq!(
             scan(source).insert(source, &[], "actions"),
-            "pub mod actions;\n#[path = \"l.rs\"]\npub mod logic;\npub mod workflows;\n",
+            "pub mod actions;\n#[path = \"l.rs\"]\npub mod logic;\npub mod procedures;\n",
             "before the whole item, never between an attribute and its declaration"
         );
         assert_eq!(

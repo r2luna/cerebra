@@ -2,28 +2,32 @@
 
 Cerebra ports the PHP Laravel package Brain (Workflow → Actions, Queries, sensitive
 data, lifecycle events, introspection commands) to [Laravel Rust](https://laravel.com/rust/).
-It's a port of the *model*, not a line-by-line translation.
+It's a port of the *model*, not a line-by-line translation. **Brain's workflows are Cerebra's
+procedures** (ADR 0011): in this codebase "workflow" means only Laravel Rust's durable
+workflows, which a durable procedure runs on (its generated `<Name>Workflow` adapter).
 
 - `PLAN.md` is the source of truth for scope and phases.
 - `docs/adr/` records design decisions. Read `0001-design.md` before touching macros or the
   runtime: it records what Laravel Rust 0.1.4 does and doesn't allow.
-  `0004-queues.md` records queued actions, `Workflow::dispatch` and their events.
-  `0005-durable.md` records durable workflows (`#[cerebra::workflow(durable)]`): the Laravel
+  `0004-queues.md` records queued actions, `Procedure::dispatch` and their events.
+  `0005-durable.md` records durable procedures (`#[cerebra::procedure(durable)]`): the Laravel
   `#[workflow]` adapter, step names, replay rules and redaction of stored workflow rows.
   `0006-config-provider.md` records `CerebraConfig`, the provider, the log listeners and the
   `422` rendering of `InvalidPayload`.
   `0007-console.md` records the generators, `cerebra:show` and `cerebra:run`.
   `0008-v2-runtime.md` records v2 batch 1: the remaining job options, `dispatch_with`, the job
   in the companion module (`<action>::Job`), the durable step-list check and `workflow:retry`
-  re-announcing `WorkflowError`.
+  re-announcing `ProcedureError`.
   `0009-v2-console-sensitive.md` records v2 batch 2: `cerebra:show` groups, the generators'
   module scanner (`console/modules.rs`) for `#[path]` and inline modules, the `cerebra:run`
   model picker (`#[payload(model = ..)]`), why `SensitiveString` keeps its bindings, and
   nested payload secrets.
-  `0010-v2-durable-payloads.md` records v2 batch 3: flattened nested durable workflows (and how
+  `0010-v2-durable-payloads.md` records v2 batch 3: flattened nested durable procedures (and how
   older runs keep their layout), `cerebra::fatal`/`retry_after` through redaction, the
   `cerebra:follow-ups` acknowledgement, payload reuse (`payloads = [..]`, `#[payload(get = ..)]`)
   and `cerebra::JobFailure`.
+  `0011-rename-procedure.md` records the rename of Cerebra's workflows to procedures. ADRs
+  0001–0010 keep the old name as history.
   `0003-core-runtime.md` records the sync runtime's decisions (validation, cancel, events,
   run context, `Inject<T>` parameters, coverage policy). `0002-sensitive.md` records
   sensitive data: the types, keys, redaction and the encrypted `Stored<T>` form.
@@ -33,8 +37,8 @@ It's a port of the *model*, not a line-by-line translation.
 ```
 Cargo.toml                 workspace (pins laravel-rust = "=0.1.4")
 crates/cerebra/            runtime crate users depend on (provider, config, runner, console)
-crates/cerebra-macros/     proc macros, re-exported as #[cerebra::action|workflow|query]
-crates/cerebra/stubs/      the generators' templates (make:workflow|action|query)
+crates/cerebra-macros/     proc macros, re-exported as #[cerebra::action|procedure|query]
+crates/cerebra/stubs/      the generators' templates (make:procedure|action|query)
 examples/demo-app/         a Laravel Rust app using Cerebra end to end (workspace member, CI e2e)
 docs/adr/                  architecture decision records
 docs/coming-from-brain.md  the PHP → Rust migration guide
@@ -106,7 +110,7 @@ The Rust toolchain version comes from `mise.toml`. Tests use in-memory SQLite
   run, and must hand Laravel a redacted error. Real-queue tests use a SQLite file with
   `QUEUE_CONNECTION=database`, run `migrate`, then `queue:work --stop-when-empty` (add
   `--queue=…` for non-default queues; see `tests/queue.rs`).
-- Durable workflows (ADR 0005): the driver does no I/O outside `run.step` (events too), a
+- Durable procedures (ADR 0005): the driver does no I/O outside `run.step` (events too), a
   step records the payload as `Stored<P>`, and every error handed back goes through
   `durable::handed`. Real-store tests use `WORKFLOW_STORE=database`; tests that span two
   applications share an `APP_KEY` and move the frozen clock with `travel`.
@@ -118,7 +122,7 @@ The Rust toolchain version comes from `mise.toml`. Tests use in-memory SQLite
   generated` and review the diff; the test compiles them. Console tests use a
   `TempDirectory` (`tests/common/directory.rs`) as the base path, owned by the application.
 - Laravel's `#[job]`, `#[workflow]`, `Queueable` and `Newtype` reject generic types. Generate
-  a concrete wrapper per action or workflow and call generic runtime functions from it
+  a concrete wrapper per action or procedure and call generic runtime functions from it
   (ADR 0001, Q4 and Q5).
 
 ## Docs
@@ -137,8 +141,8 @@ crate: `$(ls -d ~/.cargo/registry/src/*/laravel-rust-0.1.4)/docs/`. They're also
 ## Naming
 
 - Crates are `cerebra` and `cerebra-macros`. Macros are `#[cerebra::action]`,
-  `#[cerebra::workflow]` and `#[cerebra::query]`.
-- Commands are `cerebra:show`, `cerebra:run` and `make:workflow|action|query`. Env vars are
+  `#[cerebra::procedure]` and `#[cerebra::query]`.
+- Commands are `cerebra:show`, `cerebra:run` and `make:procedure|action|query`. Env vars are
   `CEREBRA_*`.
 - Never use the `laravel-` prefix or the name "brain" for anything new.
 

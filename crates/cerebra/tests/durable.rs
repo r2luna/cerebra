@@ -1,5 +1,5 @@
-//! Durable workflows (ADR 0005): `#[cerebra::workflow(durable)]`, Brain's `$chain = true`.
-//! Ports the chain cases of PHP Brain's `WorkflowTest.php` and `ProcessTest.php`, then
+//! Durable procedures (ADR 0005): `#[cerebra::procedure(durable)]`, Brain's `$chain = true`.
+//! Ports the chain cases of PHP Brain's `ProcedureTest.php` and `ProcessTest.php`, then
 //! proves the replay rules on Laravel's workflow engine: completed actions run once and keep
 //! their changes across suspend and resume, in the test store and in a real database.
 
@@ -15,8 +15,8 @@
 mod database;
 
 use cerebra::events::{
-    ActionCancelled, ActionError, ActionProcessed, ActionProcessing, ActionSkipped, WorkflowError, WorkflowProcessed,
-    WorkflowProcessing,
+    ActionCancelled, ActionError, ActionProcessed, ActionProcessing, ActionSkipped, ProcedureError, ProcedureProcessed,
+    ProcedureProcessing,
 };
 use cerebra::prelude::*;
 use cerebra::{CerebraServiceProvider, Error, SensitiveString, Stored};
@@ -99,7 +99,7 @@ pub async fn notify_priority(order: &Order) -> laravel::Result<()> {
     deliver("priority", order).await
 }
 
-/// A queued action: a step of its own in a durable workflow, after its delay.
+/// A queued action: a step of its own in a durable procedure, after its delay.
 #[cerebra::action(queued, queue = "mail", delay = 1.hours())]
 pub async fn notify(order: &Order) -> laravel::Result<()> {
     deliver("notify", order).await
@@ -147,11 +147,11 @@ pub async fn cancel_when_asked(order: &mut Order) -> laravel::Result<Flow> {
     Ok(if order.cancel { Flow::Cancel } else { Flow::Continue })
 }
 
-/// Brain's "workflow can chain actions": the same action twice, in order, on one payload.
-#[cerebra::workflow(durable, name = "cerebra.tests.chain")]
+/// Brain's "procedure can chain actions": the same action twice, in order, on one payload.
+#[cerebra::procedure(durable, name = "cerebra.tests.chain")]
 pub struct Chain;
 
-impl Workflow for Chain {
+impl Procedure for Chain {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -159,7 +159,7 @@ impl Workflow for Chain {
     }
 }
 
-/// An absolute delay in a durable workflow: a `sleep_until` (ADR 0008 D1).
+/// An absolute delay in a durable procedure: a `sleep_until` (ADR 0008 D1).
 #[cerebra::action(queued, delay = in_an_hour())]
 pub async fn notify_later(order: &Order) -> laravel::Result<()> {
     deliver("later", order).await
@@ -169,10 +169,10 @@ fn in_an_hour() -> laravel::time::Timestamp {
     laravel::now().timestamp() + std::time::Duration::from_secs(3600)
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.later")]
+#[cerebra::procedure(durable, name = "cerebra.tests.later")]
 pub struct Later;
 
-impl Workflow for Later {
+impl Procedure for Later {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -184,10 +184,10 @@ impl Workflow for Later {
 /// replays, as a `steps()` reading the clock or the environment would be (ADR 0008 D3).
 static SHIFTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-#[cerebra::workflow(durable, name = "cerebra.tests.shifting")]
+#[cerebra::procedure(durable, name = "cerebra.tests.shifting")]
 pub struct Shifting;
 
-impl Workflow for Shifting {
+impl Procedure for Shifting {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -199,10 +199,10 @@ impl Workflow for Shifting {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.retrying")]
+#[cerebra::procedure(durable, name = "cerebra.tests.retrying")]
 pub struct Retrying;
 
-impl Workflow for Retrying {
+impl Procedure for Retrying {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -210,10 +210,10 @@ impl Workflow for Retrying {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.cancelling")]
+#[cerebra::procedure(durable, name = "cerebra.tests.cancelling")]
 pub struct Cancelling;
 
-impl Workflow for Cancelling {
+impl Procedure for Cancelling {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -221,11 +221,11 @@ impl Workflow for Cancelling {
     }
 }
 
-/// A plain workflow nested in a durable one: one step, with its own cancel scope.
-#[cerebra::workflow]
+/// A plain procedure nested in a durable one: one step, with its own cancel scope.
+#[cerebra::procedure]
 pub struct Inner;
 
-impl Workflow for Inner {
+impl Procedure for Inner {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -233,10 +233,10 @@ impl Workflow for Inner {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.outer")]
+#[cerebra::procedure(durable, name = "cerebra.tests.outer")]
 pub struct Outer;
 
-impl Workflow for Outer {
+impl Procedure for Outer {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -244,10 +244,10 @@ impl Workflow for Outer {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.failing")]
+#[cerebra::procedure(durable, name = "cerebra.tests.failing")]
 pub struct Failing;
 
-impl Workflow for Failing {
+impl Procedure for Failing {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -255,10 +255,10 @@ impl Workflow for Failing {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.declining")]
+#[cerebra::procedure(durable, name = "cerebra.tests.declining")]
 pub struct Declining;
 
-impl Workflow for Declining {
+impl Procedure for Declining {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -297,10 +297,10 @@ pub async fn rate_limited_secretly(order: &mut Order) -> laravel::Result<()> {
     deliver("synced", order).await
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.secret_fatal")]
+#[cerebra::procedure(durable, name = "cerebra.tests.secret_fatal")]
 pub struct SecretFatal;
 
-impl Workflow for SecretFatal {
+impl Procedure for SecretFatal {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -308,10 +308,10 @@ impl Workflow for SecretFatal {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.secret_laravel_fatal")]
+#[cerebra::procedure(durable, name = "cerebra.tests.secret_laravel_fatal")]
 pub struct SecretLaravelFatal;
 
-impl Workflow for SecretLaravelFatal {
+impl Procedure for SecretLaravelFatal {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -319,10 +319,10 @@ impl Workflow for SecretLaravelFatal {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.secret_retry")]
+#[cerebra::procedure(durable, name = "cerebra.tests.secret_retry")]
 pub struct SecretRetry;
 
-impl Workflow for SecretRetry {
+impl Procedure for SecretRetry {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -330,10 +330,10 @@ impl Workflow for SecretRetry {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.panicking")]
+#[cerebra::procedure(durable, name = "cerebra.tests.panicking")]
 pub struct Panicking;
 
-impl Workflow for Panicking {
+impl Procedure for Panicking {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -341,10 +341,10 @@ impl Workflow for Panicking {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.slow")]
+#[cerebra::procedure(durable, name = "cerebra.tests.slow")]
 pub struct Slow;
 
-impl Workflow for Slow {
+impl Procedure for Slow {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -352,11 +352,11 @@ impl Workflow for Slow {
     }
 }
 
-/// Brain's "should apply workflow #[OnQueue] to chained actions".
-#[cerebra::workflow(durable, name = "cerebra.tests.on_queue", queue = "strava")]
+/// Brain's "should apply procedure #[OnQueue] to chained actions".
+#[cerebra::procedure(durable, name = "cerebra.tests.on_queue", queue = "strava")]
 pub struct OnQueue;
 
-impl Workflow for OnQueue {
+impl Procedure for OnQueue {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -370,10 +370,10 @@ pub async fn soon(order: &Order) -> laravel::Result<()> {
     deliver("soon", order).await
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.resumable")]
+#[cerebra::procedure(durable, name = "cerebra.tests.resumable")]
 pub struct Resumable;
 
-impl Workflow for Resumable {
+impl Procedure for Resumable {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -390,10 +390,10 @@ pub async fn place(order: &mut Order) -> laravel::Result<()> {
         .await
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.placing")]
+#[cerebra::procedure(durable, name = "cerebra.tests.placing")]
 pub struct Placing;
 
-impl Workflow for Placing {
+impl Procedure for Placing {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -401,11 +401,11 @@ impl Workflow for Placing {
     }
 }
 
-/// Two charges in a plain workflow, nested in one durable step.
-#[cerebra::workflow]
+/// Two charges in a plain procedure, nested in one durable step.
+#[cerebra::procedure]
 pub struct Billing;
 
-impl Workflow for Billing {
+impl Procedure for Billing {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -413,10 +413,10 @@ impl Workflow for Billing {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.checkout")]
+#[cerebra::procedure(durable, name = "cerebra.tests.checkout")]
 pub struct Checkout;
 
-impl Workflow for Checkout {
+impl Procedure for Checkout {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -424,11 +424,11 @@ impl Workflow for Checkout {
     }
 }
 
-/// A plain workflow with a queued action, nested in a durable step: the action is a job.
-#[cerebra::workflow]
+/// A plain procedure with a queued action, nested in a durable step: the action is a job.
+#[cerebra::procedure]
 pub struct Mailing;
 
-impl Workflow for Mailing {
+impl Procedure for Mailing {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -436,17 +436,17 @@ impl Workflow for Mailing {
     }
 }
 
-/// Runs the plain `Mailing` workflow from inside its step, as an action's code may: that run
+/// Runs the plain `Mailing` procedure from inside its step, as an action's code may: that run
 /// isn't a step of the durable run, so its queued action is a job.
 #[cerebra::action]
 pub async fn mail_now(order: &mut Order) -> laravel::Result<()> {
     Mailing::run(order.clone()).await.map(drop)
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.mailer")]
+#[cerebra::procedure(durable, name = "cerebra.tests.mailer")]
 pub struct Mailer;
 
-impl Workflow for Mailer {
+impl Procedure for Mailer {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -454,11 +454,11 @@ impl Workflow for Mailer {
     }
 }
 
-/// A nested workflow whose action fails once: retried as its own step (ADR 0010 D1).
-#[cerebra::workflow]
+/// A nested procedure whose action fails once: retried as its own step (ADR 0010 D1).
+#[cerebra::procedure]
 pub struct FlakyInner;
 
-impl Workflow for FlakyInner {
+impl Procedure for FlakyInner {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -466,10 +466,10 @@ impl Workflow for FlakyInner {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.flaky_outer")]
+#[cerebra::procedure(durable, name = "cerebra.tests.flaky_outer")]
 pub struct FlakyOuter;
 
-impl Workflow for FlakyOuter {
+impl Procedure for FlakyOuter {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -478,10 +478,10 @@ impl Workflow for FlakyOuter {
 }
 
 /// Two levels of nesting: `Middle` runs `reserve`, then `Inner` (review test gap).
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Middle;
 
-impl Workflow for Middle {
+impl Procedure for Middle {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -489,10 +489,10 @@ impl Workflow for Middle {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.two_levels")]
+#[cerebra::procedure(durable, name = "cerebra.tests.two_levels")]
 pub struct TwoLevels;
 
-impl Workflow for TwoLevels {
+impl Procedure for TwoLevels {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -505,10 +505,10 @@ fn never(_order: &Order) -> bool {
     false
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.skips_nested")]
+#[cerebra::procedure(durable, name = "cerebra.tests.skips_nested")]
 pub struct SkipsNested;
 
-impl Workflow for SkipsNested {
+impl Procedure for SkipsNested {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -516,11 +516,11 @@ impl Workflow for SkipsNested {
     }
 }
 
-/// A nested workflow whose action fails for good.
-#[cerebra::workflow]
+/// A nested procedure whose action fails for good.
+#[cerebra::procedure]
 pub struct FailingInner;
 
-impl Workflow for FailingInner {
+impl Procedure for FailingInner {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -529,10 +529,10 @@ impl Workflow for FailingInner {
 }
 
 /// `FailingInner` one level further down.
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct FailingMiddle;
 
-impl Workflow for FailingMiddle {
+impl Procedure for FailingMiddle {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -540,10 +540,10 @@ impl Workflow for FailingMiddle {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.failing_deep")]
+#[cerebra::procedure(durable, name = "cerebra.tests.failing_deep")]
 pub struct FailingDeep;
 
-impl Workflow for FailingDeep {
+impl Procedure for FailingDeep {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -551,10 +551,10 @@ impl Workflow for FailingDeep {
     }
 }
 
-#[cerebra::workflow(durable, name = "cerebra.tests.failing_outer")]
+#[cerebra::procedure(durable, name = "cerebra.tests.failing_outer")]
 pub struct FailingOuter;
 
-impl Workflow for FailingOuter {
+impl Procedure for FailingOuter {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -563,10 +563,10 @@ impl Workflow for FailingOuter {
 }
 
 /// The same delayed queued action twice: two named sleeps.
-#[cerebra::workflow(durable, name = "cerebra.tests.twice")]
+#[cerebra::procedure(durable, name = "cerebra.tests.twice")]
 pub struct Twice;
 
-impl Workflow for Twice {
+impl Procedure for Twice {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -574,7 +574,7 @@ impl Workflow for Twice {
     }
 }
 
-/// The jobs, workflow and fixture tables; `migrations!` may only be expanded once per crate.
+/// The jobs, procedure and fixture tables; `migrations!` may only be expanded once per crate.
 fn durable_migrations() -> laravel::db::Migrations {
     laravel::db::migrations!("tests/fixtures/durable")
 }
@@ -627,12 +627,12 @@ fn queue_process() -> Application {
 /// How many times the listener of `with_a_processed_listener_failing_once` ran.
 static PROCESSED_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// A `WorkflowProcessed` listener that fails on its first call, quoting the secret.
+/// A `ProcedureProcessed` listener that fails on its first call, quoting the secret.
 fn with_a_processed_listener_failing_once() -> Application {
     base()
         .with_envs([("DB_CONNECTION", "sqlite"), ("DATABASE_URL", "sqlite::memory:")])
         .with_events(|events, _| {
-            events.listen(async |_: event::Event<WorkflowProcessed>| -> laravel::Result<()> {
+            events.listen(async |_: event::Event<ProcedureProcessed>| -> laravel::Result<()> {
                 if PROCESSED_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                     return Err(laravel::abort_with(500, format!("processed listener failed: {SECRET}")));
                 }
@@ -643,13 +643,13 @@ fn with_a_processed_listener_failing_once() -> Application {
         .create()
 }
 
-/// A `WorkflowProcessed` listener that fails for the nested workflow `Inner` only.
+/// A `ProcedureProcessed` listener that fails for the nested procedure `Inner` only.
 fn with_a_failing_nested_processed_listener() -> Application {
     base()
         .with_envs([("DB_CONNECTION", "sqlite"), ("DATABASE_URL", "sqlite::memory:")])
         .with_events(|events, _| {
-            events.listen(async |event: event::Event<WorkflowProcessed>| -> laravel::Result<()> {
-                if event.workflow == Inner::NAME {
+            events.listen(async |event: event::Event<ProcedureProcessed>| -> laravel::Result<()> {
+                if event.procedure == Inner::NAME {
                     return Err(laravel::abort_with(500, "nested listener failed"));
                 }
                 Ok(())
@@ -659,13 +659,13 @@ fn with_a_failing_nested_processed_listener() -> Application {
         .create()
 }
 
-/// A `WorkflowProcessing` listener that panics, quoting the secret.
+/// A `ProcedureProcessing` listener that panics, quoting the secret.
 fn with_a_panicking_processing_listener() -> Application {
     base()
         .with_envs([("DB_CONNECTION", "sqlite"), ("DATABASE_URL", "sqlite::memory:")])
         .with_events(|events, _| {
-            events.listen(async |event: event::Event<WorkflowProcessing>| {
-                assert!(event.workflow.is_empty(), "processing listener saw {SECRET}");
+            events.listen(async |event: event::Event<ProcedureProcessing>| {
+                assert!(event.procedure.is_empty(), "processing listener saw {SECRET}");
             });
         })
         .refresh_database()
@@ -679,7 +679,7 @@ where
     W::from(Stored(payload))
 }
 
-impl From<Stored<Order>> for ChainDurable {
+impl From<Stored<Order>> for ChainWorkflow {
     fn from(payload: Stored<Order>) -> Self {
         Self { payload }
     }
@@ -696,27 +696,27 @@ macro_rules! adapters {
 }
 
 adapters!(
-    PlacingDurable,
-    CheckoutDurable,
-    MailerDurable,
-    TwiceDurable,
-    RetryingDurable,
-    CancellingDurable,
-    OuterDurable,
-    FailingDurable,
-    DecliningDurable,
-    PanickingDurable,
-    SlowDurable,
-    ShiftingDurable,
-    LaterDurable,
-    FlakyOuterDurable,
-    FailingOuterDurable,
-    TwoLevelsDurable,
-    SkipsNestedDurable,
-    FailingDeepDurable,
-    SecretFatalDurable,
-    SecretLaravelFatalDurable,
-    SecretRetryDurable
+    PlacingWorkflow,
+    CheckoutWorkflow,
+    MailerWorkflow,
+    TwiceWorkflow,
+    RetryingWorkflow,
+    CancellingWorkflow,
+    OuterWorkflow,
+    FailingWorkflow,
+    DecliningWorkflow,
+    PanickingWorkflow,
+    SlowWorkflow,
+    ShiftingWorkflow,
+    LaterWorkflow,
+    FlakyOuterWorkflow,
+    FailingOuterWorkflow,
+    TwoLevelsWorkflow,
+    SkipsNestedWorkflow,
+    FailingDeepWorkflow,
+    SecretFatalWorkflow,
+    SecretLaravelFatalWorkflow,
+    SecretRetryWorkflow
 );
 
 /// The final payload a completed run kept as its output.
@@ -731,12 +731,12 @@ fn output(run: &laravel::testing::TestRun) -> Order {
 
 // ------------------------------------------------------------------ Brain's chain cases
 
-/// WorkflowTest / ProcessTest "workflow can chain actions": every action runs in order on one
+/// ProcedureTest / ProcessTest "procedure can chain actions": every action runs in order on one
 /// payload, each a recorded step with a unique name.
 #[laravel::test(app = app)]
-async fn a_durable_workflow_chains_its_actions(app: Application) -> laravel::Result<()> {
+async fn a_durable_procedure_chains_its_actions(app: Application) -> laravel::Result<()> {
     let events = event::fake();
-    let run = app.workflow(adapter::<ChainDurable>(order())).await;
+    let run = app.workflow(adapter::<ChainWorkflow>(order())).await;
     run.assert_step_ran(cerebra::__private::STARTED)
         .assert_step_ran(reserve::NAME)
         .assert_step_ran(charge::NAME)
@@ -746,46 +746,46 @@ async fn a_durable_workflow_chains_its_actions(app: Application) -> laravel::Res
     run.assert_step_not_ran(notify::NAME);
     assert_eq!(deliveries().await?, ["reserve", "charge", "reserve"]);
     events.assert_dispatched_times::<ActionSkipped>(1);
-    events.assert_dispatched_times::<WorkflowProcessing>(1);
+    events.assert_dispatched_times::<ProcedureProcessing>(1);
     Ok(())
 }
 
-/// "should be possible to set the workflow as chain": the registry knows a durable workflow.
+/// "should be possible to set the procedure as chain": the registry knows a durable procedure.
 #[test]
-fn the_registry_marks_durable_workflows() {
-    let workflows = cerebra::registry::workflows();
-    let chain = workflows
+fn the_registry_marks_durable_procedures() {
+    let procedures = cerebra::registry::procedures();
+    let chain = procedures
         .iter()
         .find(|info| info.path == "cerebra.tests.chain")
         .unwrap();
     assert!(chain.durable);
     assert_eq!(chain.job, None);
-    let inner = workflows.iter().find(|info| info.path == Inner::NAME).unwrap();
+    let inner = procedures.iter().find(|info| info.path == Inner::NAME).unwrap();
     assert!(!inner.durable);
     assert_eq!(
-        <ChainDurable as laravel::workflow::Workflow>::NAME,
+        <ChainWorkflow as laravel::workflow::Workflow>::NAME,
         "cerebra.tests.chain"
     );
 }
 
-/// "when workflow is set as chain we need to dispatch a chained bus": `start` validates, then
+/// "when procedure is set as chain we need to dispatch a chained bus": `start` validates, then
 /// starts one Laravel run whose input is the encrypted payload.
 #[laravel::test(app = app)]
 async fn start_starts_a_laravel_run(_app: Application) -> laravel::Result<()> {
     let workflows = workflow::fake();
     Chain::start(order()).await?;
-    workflows.assert_started_times::<ChainDurable>(1);
-    workflows.assert_started_where::<ChainDurable>(|run| run.payload.token.expose() == SECRET);
+    workflows.assert_started_times::<ChainWorkflow>(1);
+    workflows.assert_started_where::<ChainWorkflow>(|run| run.payload.token.expose() == SECRET);
     Ok(())
 }
 
-/// "should apply workflow #[OnQueue] to chained actions": every advance of the run, and so
-/// every action, is a job on the workflow's queue. A real worker that only reads `strava`
+/// "should apply procedure #[OnQueue] to chained actions": every advance of the run, and so
+/// every action, is a job on the procedure's queue. A real worker that only reads `strava`
 /// finishes the run.
 #[laravel::test(app = queue_process)]
-async fn the_workflow_queue_is_the_run_s_queue(app: Application) -> laravel::Result<()> {
+async fn the_procedure_queue_is_the_run_s_queue(app: Application) -> laravel::Result<()> {
     app.command("migrate").await.assert_successful();
-    assert_eq!(<ChainDurable as laravel::workflow::Workflow>::queue(), None);
+    assert_eq!(<ChainWorkflow as laravel::workflow::Workflow>::queue(), None);
     OnQueue::start(order()).await?;
     assert_eq!(job_queues().await?, ["strava"]);
     app.command("queue:work --queue=strava --stop-when-empty")
@@ -822,9 +822,9 @@ async fn start_validates_the_payload(_app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
-/// `run` still runs a durable workflow at once, in one transaction, as a plain one.
+/// `run` still runs a durable procedure at once, in one transaction, as a plain one.
 #[laravel::test(app = app)]
-async fn run_still_runs_a_durable_workflow_now(_app: Application) -> laravel::Result<()> {
+async fn run_still_runs_a_durable_procedure_now(_app: Application) -> laravel::Result<()> {
     let queue = laravel::queue::fake();
     let payload = Cancelling::run(order()).await?;
     assert_eq!(payload.reserved, 1);
@@ -840,7 +840,7 @@ async fn run_still_runs_a_durable_workflow_now(_app: Application) -> laravel::Re
 #[laravel::test(app = app)]
 async fn resumed_runs_replay_completed_actions_without_running_them(app: Application) -> laravel::Result<()> {
     let events = event::fake();
-    let run = app.workflow(adapter::<ChainDurable>(order())).await;
+    let run = app.workflow(adapter::<ChainWorkflow>(order())).await;
     run.assert_sleeping();
 
     app.travel(1.hours());
@@ -852,8 +852,8 @@ async fn resumed_runs_replay_completed_actions_without_running_them(app: Applica
     events.assert_dispatched_times::<ActionProcessing>(4);
     events.assert_dispatched_times::<ActionProcessed>(4);
     events.assert_dispatched_times::<ActionSkipped>(1);
-    events.assert_dispatched_times::<WorkflowProcessing>(1);
-    events.assert_dispatched_times::<WorkflowProcessed>(1);
+    events.assert_dispatched_times::<ProcedureProcessing>(1);
+    events.assert_dispatched_times::<ProcedureProcessed>(1);
 
     let payload = output(&run);
     assert_eq!(payload.reserved, 2, "both reservations kept across the resume");
@@ -882,8 +882,8 @@ async fn a_retried_step_sees_the_recorded_payload(app: Application) -> laravel::
         .only::<ActionProcessing>()
         .only::<ActionProcessed>()
         .only::<ActionError>()
-        .only::<WorkflowError>();
-    let run = app.workflow(adapter::<RetryingDurable>(order())).await;
+        .only::<ProcedureError>();
+    let run = app.workflow(adapter::<RetryingWorkflow>(order())).await;
     run.assert_retrying(flaky::NAME);
     assert_eq!(deliveries().await?, ["reserve"]);
 
@@ -906,7 +906,7 @@ async fn a_retried_step_sees_the_recorded_payload(app: Application) -> laravel::
     events.assert_dispatched_where::<ActionError>(|event| event.action == flaky::NAME && event.message == "not yet");
     events.assert_dispatched_times::<ActionError>(1);
     events.assert_dispatched_times::<ActionProcessed>(3);
-    events.assert_not_dispatched::<WorkflowError>();
+    events.assert_not_dispatched::<ProcedureError>();
     Ok(())
 }
 
@@ -917,7 +917,7 @@ async fn a_step_can_be_stubbed(app: Application) -> laravel::Result<()> {
         "payload": serde_json::to_value(Stored(Order { reserved: 40, ..order() }))?,
     });
     let run = app
-        .workflow(adapter::<RetryingDurable>(order()))
+        .workflow(adapter::<RetryingWorkflow>(order()))
         .with_step(reserve::NAME, stub)
         .with_step(
             flaky::NAME,
@@ -932,17 +932,17 @@ async fn a_step_can_be_stubbed(app: Application) -> laravel::Result<()> {
 
 /// A recorded payload that no longer restores (its type changed while the run was in flight)
 /// fails the run with Cerebra's safe message, which quotes nothing it read. No step failed,
-/// so there's no `WorkflowError`.
+/// so there's no `ProcedureError`.
 #[laravel::test(app = app)]
 async fn a_recorded_payload_that_no_longer_restores_fails_the_run(app: Application) -> laravel::Result<()> {
     let events = event::fake();
     let run = app
-        .workflow(adapter::<RetryingDurable>(order()))
+        .workflow(adapter::<RetryingWorkflow>(order()))
         .with_step(reserve::NAME, serde_json::json!({ "payload": { "email": SECRET } }))
         .await;
     run.assert_failed_with("a stored `durable::Order` couldn't be restored");
     assert!(!run.info().unwrap().error().unwrap().contains(SECRET));
-    events.assert_not_dispatched::<WorkflowError>();
+    events.assert_not_dispatched::<ProcedureError>();
     assert_eq!(deliveries().await?, [] as [&str; 0]);
     Ok(())
 }
@@ -953,8 +953,8 @@ async fn a_recorded_payload_that_no_longer_restores_fails_the_run(app: Applicati
 #[cfg(debug_assertions)]
 #[laravel::test(app = app)]
 async fn a_changed_step_list_fails_the_replay(app: Application) -> laravel::Result<()> {
-    let events = event::fake().only::<WorkflowError>();
-    let run = app.workflow(adapter::<ShiftingDurable>(order())).await;
+    let events = event::fake().only::<ProcedureError>();
+    let run = app.workflow(adapter::<ShiftingWorkflow>(order())).await;
     run.assert_sleeping();
     assert_eq!(deliveries().await?, ["reserve"]);
 
@@ -967,10 +967,10 @@ async fn a_changed_step_list_fails_the_replay(app: Application) -> laravel::Resu
         notify::NAME,
         charge::NAME
     ));
-    run.assert_failed_with("the steps of the durable workflow `cerebra.tests.shifting` changed while run");
+    run.assert_failed_with("the steps of the durable procedure `cerebra.tests.shifting` changed while run");
     run.assert_step_not_ran(charge::NAME);
     assert_eq!(deliveries().await?, ["reserve"], "nothing ran on the changed list");
-    events.assert_not_dispatched::<WorkflowError>();
+    events.assert_not_dispatched::<ProcedureError>();
     Ok(())
 }
 
@@ -979,7 +979,7 @@ async fn a_changed_step_list_fails_the_replay(app: Application) -> laravel::Resu
 #[cfg(debug_assertions)]
 #[laravel::test(app = app)]
 async fn the_recorded_step_list_is_checked_by_name(app: Application) -> laravel::Result<()> {
-    let run = app.workflow(adapter::<ChainDurable>(order())).await;
+    let run = app.workflow(adapter::<ChainWorkflow>(order())).await;
     run.assert_sleeping();
     let planned = serde_json::json!([
         reserve::NAME,
@@ -998,13 +998,13 @@ async fn the_recorded_step_list_is_checked_by_name(app: Application) -> laravel:
     assert_eq!(recorded, Some(workflow::store::EntryStatus::Completed));
 
     let old = app
-        .workflow(adapter::<ChainDurable>(order()))
+        .workflow(adapter::<ChainWorkflow>(order()))
         .with_step(cerebra::__private::STARTED, serde_json::Value::Null)
         .await;
     old.assert_sleeping();
 
     let longer = app
-        .workflow(adapter::<ChainDurable>(order()))
+        .workflow(adapter::<ChainWorkflow>(order()))
         .with_step(cerebra::__private::STARTED, {
             let mut longer = planned.as_array().unwrap().clone();
             longer.push(serde_json::json!("gone::step"));
@@ -1013,7 +1013,7 @@ async fn the_recorded_step_list_is_checked_by_name(app: Application) -> laravel:
         .await;
     longer.assert_failed_with("step 6, `gone::step`, was removed");
     let same = app
-        .workflow(adapter::<ChainDurable>(order()))
+        .workflow(adapter::<ChainWorkflow>(order()))
         .with_step(cerebra::__private::STARTED, planned)
         .await;
     same.assert_sleeping();
@@ -1023,7 +1023,7 @@ async fn the_recorded_step_list_is_checked_by_name(app: Application) -> laravel:
 // ------------------------------------------------------------------ cancel and nesting
 
 /// `Flow::Cancel` stops the run for good, across a replay. The run is forced to advance again
-/// after the cancel: a `WorkflowProcessed` listener fails once (with the secret in its
+/// after the cancel: a `ProcedureProcessed` listener fails once (with the secret in its
 /// message), which fails the run with `committed: true`; `workflow:retry` then replays it from
 /// the top. The cancelled action never runs, and nothing recorded is emitted again.
 #[laravel::test(app = with_a_processed_listener_failing_once)]
@@ -1031,9 +1031,9 @@ async fn cancel_survives_a_replay(app: Application) -> laravel::Result<()> {
     let events = event::fake()
         .only::<ActionCancelled>()
         .only::<ActionProcessing>()
-        .only::<WorkflowError>();
+        .only::<ProcedureError>();
     let run = app
-        .workflow(adapter::<CancellingDurable>(Order {
+        .workflow(adapter::<CancellingWorkflow>(Order {
             cancel: true,
             ..order()
         }))
@@ -1042,7 +1042,7 @@ async fn cancel_survives_a_replay(app: Application) -> laravel::Result<()> {
         .assert_step_tries(cerebra::__private::FINISHED, 1)
         .assert_step_not_ran(charge::NAME);
     assert!(!run.info().unwrap().error().unwrap().contains(SECRET));
-    events.assert_dispatched_where::<WorkflowError>(|event| event.committed);
+    events.assert_dispatched_where::<ProcedureError>(|event| event.committed);
 
     app.command(&format!("workflow:retry {}", run.id()))
         .await
@@ -1055,7 +1055,7 @@ async fn cancel_survives_a_replay(app: Application) -> laravel::Result<()> {
     assert_eq!(cancelled.len(), 1, "not emitted again by the replay");
     assert_eq!(cancelled[0].action, charge::NAME);
     events.assert_dispatched_times::<ActionProcessing>(2);
-    events.assert_dispatched_times::<WorkflowError>(1);
+    events.assert_dispatched_times::<ProcedureError>(1);
     Ok(())
 }
 
@@ -1063,21 +1063,21 @@ async fn cancel_survives_a_replay(app: Application) -> laravel::Result<()> {
 #[laravel::test(app = app)]
 async fn cancel_in_the_last_step(app: Application) -> laravel::Result<()> {
     let events = event::fake();
-    let run = app.workflow(adapter::<CancellingDurable>(order())).await;
+    let run = app.workflow(adapter::<CancellingWorkflow>(order())).await;
     run.assert_completed();
     assert_eq!(deliveries().await?, ["reserve", "cancel?", "charge"]);
     events.assert_not_dispatched::<ActionCancelled>();
     Ok(())
 }
 
-/// ADR 0010 D1: a nested workflow is flattened: its actions are steps of the outer run named
+/// ADR 0010 D1: a nested procedure is flattened: its actions are steps of the outer run named
 /// `<nested>/<action>`, its events are steps of their own, its cancel ends only its own steps,
 /// and its run's parent is the durable run.
 #[laravel::test(app = app)]
-async fn a_nested_workflow_is_flattened(app: Application) -> laravel::Result<()> {
+async fn a_nested_procedure_is_flattened(app: Application) -> laravel::Result<()> {
     let events = event::fake();
     let run = app
-        .workflow(adapter::<OuterDurable>(Order {
+        .workflow(adapter::<OuterWorkflow>(Order {
             cancel: true,
             ..order()
         }))
@@ -1093,8 +1093,8 @@ async fn a_nested_workflow_is_flattened(app: Application) -> laravel::Result<()>
     assert_eq!(deliveries().await?, ["reserve", "cancel?", "charge"]);
     let payload = output(&run);
     assert_eq!(payload.reserved, 1, "the nested run cancelled before its own reserve");
-    let processing = events.dispatched::<WorkflowProcessing>();
-    let inner = processing.iter().find(|event| event.workflow == Inner::NAME).unwrap();
+    let processing = events.dispatched::<ProcedureProcessing>();
+    let inner = processing.iter().find(|event| event.procedure == Inner::NAME).unwrap();
     assert_eq!(inner.parent_run_id.map(|id| id.to_string()), Some(run.id().to_string()));
     let cancelled = events.dispatched::<ActionProcessing>();
     let in_nested = cancelled
@@ -1102,24 +1102,24 @@ async fn a_nested_workflow_is_flattened(app: Application) -> laravel::Result<()>
         .find(|event| event.action == cancel_when_asked::NAME)
         .unwrap();
     assert_eq!(
-        in_nested.workflow.as_deref(),
+        in_nested.procedure.as_deref(),
         Some(Inner::NAME),
         "the nested run's events"
     );
     assert_eq!(in_nested.run_id, Some(inner.run_id));
-    events.assert_dispatched_where::<WorkflowProcessed>(|event| {
-        event.workflow == Inner::NAME && event.run_id == inner.run_id
+    events.assert_dispatched_where::<ProcedureProcessed>(|event| {
+        event.procedure == Inner::NAME && event.run_id == inner.run_id
     });
     events.assert_dispatched_where::<ActionCancelled>(|event| event.action == reserve::NAME);
     Ok(())
 }
 
-/// ADR 0010 D1: each nested action retries on its own: the second copy of the nested workflow
+/// ADR 0010 D1: each nested action retries on its own: the second copy of the nested procedure
 /// is `<nested>#2/..`, and a failed try of a nested action doesn't run its siblings again.
 /// Each action has a key of its own, Laravel's for its step.
 #[laravel::test(app = app)]
 async fn nested_actions_retry_on_their_own(app: Application) -> laravel::Result<()> {
-    let run = app.workflow(adapter::<FlakyOuterDurable>(order())).await;
+    let run = app.workflow(adapter::<FlakyOuterWorkflow>(order())).await;
     let first = format!("{}/{}", FlakyInner::NAME, flaky::NAME);
     run.assert_retrying(&first);
     assert_eq!(deliveries().await?, ["charge", "reserve"]);
@@ -1142,12 +1142,12 @@ async fn nested_actions_retry_on_their_own(app: Application) -> laravel::Result<
     Ok(())
 }
 
-/// A failing nested action fails the run: `WorkflowError` for the nested workflow and for the
+/// A failing nested action fails the run: `ProcedureError` for the nested procedure and for the
 /// run, and the outer actions after it don't run.
 #[laravel::test(app = app)]
-async fn a_failing_nested_action_fails_both_workflows(app: Application) -> laravel::Result<()> {
-    let events = event::fake().only::<WorkflowError>();
-    let run = app.workflow(adapter::<FailingOuterDurable>(order())).await;
+async fn a_failing_nested_action_fails_both_procedures(app: Application) -> laravel::Result<()> {
+    let events = event::fake().only::<ProcedureError>();
+    let run = app.workflow(adapter::<FailingOuterWorkflow>(order())).await;
     run.assert_failed_with("token [redacted] was rejected")
         .assert_step_not_ran(charge::NAME);
     let nested_failure = format!("{}/{}", FailingInner::NAME, cerebra::__private::FAILED);
@@ -1158,14 +1158,14 @@ async fn a_failing_nested_action_fails_both_workflows(app: Application) -> larav
             .iter()
             .any(|step| step.name() == nested_failure)
     );
-    let failed = events.dispatched::<WorkflowError>();
-    let workflows: Vec<&str> = failed.iter().map(|event| event.workflow).collect();
-    assert_eq!(workflows, [FailingInner::NAME, "cerebra.tests.failing_outer"]);
+    let failed = events.dispatched::<ProcedureError>();
+    let procedures: Vec<&str> = failed.iter().map(|event| event.procedure).collect();
+    assert_eq!(procedures, [FailingInner::NAME, "cerebra.tests.failing_outer"]);
     assert!(failed.iter().all(|event| !event.message.contains(SECRET)));
     Ok(())
 }
 
-/// Review M1: a run started before flattening whose workflow changed since (a step appended)
+/// Review M1: a run started before flattening whose procedure changed since (a step appended)
 /// keeps its layout: its recorded `Inner` step replays, `Inner`'s actions don't run again as
 /// new steps, and the step-list check reports the change (in a debug build, by failing).
 #[laravel::test(app = app)]
@@ -1174,7 +1174,7 @@ async fn an_old_run_with_a_changed_step_list_keeps_its_layout(app: Application) 
         "payload": serde_json::to_value(Stored(Order { reserved: 1, ..order() }))?,
     });
     let run = app
-        .workflow(adapter::<OuterDurable>(order()))
+        .workflow(adapter::<OuterWorkflow>(order()))
         .with_step(
             cerebra::__private::STARTED,
             serde_json::json!([reserve::NAME, Inner::NAME]),
@@ -1191,8 +1191,8 @@ async fn an_old_run_with_a_changed_step_list_keeps_its_layout(app: Application) 
 /// Review test gap: two levels of nesting: names under both prefixes, both levels' events.
 #[laravel::test(app = app)]
 async fn two_levels_of_nesting_are_flattened(app: Application) -> laravel::Result<()> {
-    let events = event::fake().only::<WorkflowProcessing>();
-    let run = app.workflow(adapter::<TwoLevelsDurable>(order())).await;
+    let events = event::fake().only::<ProcedureProcessing>();
+    let run = app.workflow(adapter::<TwoLevelsWorkflow>(order())).await;
     let middle = |step: &str| format!("{}/{step}", Middle::NAME);
     let inner = |step: &str| format!("{}/{}/{step}", Middle::NAME, Inner::NAME);
     run.assert_completed()
@@ -1204,9 +1204,9 @@ async fn two_levels_of_nesting_are_flattened(app: Application) -> laravel::Resul
         .assert_step_ran(&inner(cerebra::__private::FINISHED))
         .assert_step_ran(&middle(cerebra::__private::FINISHED));
     assert_eq!(output(&run).reserved, 2);
-    let started = events.dispatched::<WorkflowProcessing>();
-    let middle_run = started.iter().find(|event| event.workflow == Middle::NAME).unwrap();
-    let inner_run = started.iter().find(|event| event.workflow == Inner::NAME).unwrap();
+    let started = events.dispatched::<ProcedureProcessing>();
+    let middle_run = started.iter().find(|event| event.procedure == Middle::NAME).unwrap();
+    let inner_run = started.iter().find(|event| event.procedure == Inner::NAME).unwrap();
     assert_eq!(
         middle_run.parent_run_id.map(|id| id.to_string()),
         Some(run.id().to_string())
@@ -1219,17 +1219,17 @@ async fn two_levels_of_nesting_are_flattened(app: Application) -> laravel::Resul
     Ok(())
 }
 
-/// Review test gap: a failure two levels down announces `WorkflowError` at every level, each in
+/// Review test gap: a failure two levels down announces `ProcedureError` at every level, each in
 /// its own failed `cerebra:failure` step.
 #[laravel::test(app = app)]
 async fn a_deep_failure_is_announced_at_every_level(app: Application) -> laravel::Result<()> {
-    let events = event::fake().only::<WorkflowError>();
-    let run = app.workflow(adapter::<FailingDeepDurable>(order())).await;
+    let events = event::fake().only::<ProcedureError>();
+    let run = app.workflow(adapter::<FailingDeepWorkflow>(order())).await;
     run.assert_failed_with("token [redacted] was rejected");
-    let failed = events.dispatched::<WorkflowError>();
-    let workflows: Vec<&str> = failed.iter().map(|event| event.workflow).collect();
+    let failed = events.dispatched::<ProcedureError>();
+    let procedures: Vec<&str> = failed.iter().map(|event| event.procedure).collect();
     assert_eq!(
-        workflows,
+        procedures,
         [FailingInner::NAME, FailingMiddle::NAME, "cerebra.tests.failing_deep"]
     );
     let info = run.info().unwrap();
@@ -1248,12 +1248,12 @@ async fn a_deep_failure_is_announced_at_every_level(app: Application) -> laravel
     Ok(())
 }
 
-/// Review test gap: a nested workflow skipped by `run_if` is one recorded skip, under its step
+/// Review test gap: a nested procedure skipped by `run_if` is one recorded skip, under its step
 /// name, and none of its actions run.
 #[laravel::test(app = app)]
-async fn a_skipped_nested_workflow_is_one_skip(app: Application) -> laravel::Result<()> {
+async fn a_skipped_nested_procedure_is_one_skip(app: Application) -> laravel::Result<()> {
     let events = event::fake().only::<ActionSkipped>();
-    let run = app.workflow(adapter::<SkipsNestedDurable>(order())).await;
+    let run = app.workflow(adapter::<SkipsNestedWorkflow>(order())).await;
     run.assert_completed()
         .assert_step_ran(Inner::NAME)
         .assert_step_not_ran(&format!("{}/{}", Inner::NAME, cerebra::__private::STARTED))
@@ -1263,30 +1263,30 @@ async fn a_skipped_nested_workflow_is_one_skip(app: Application) -> laravel::Res
     Ok(())
 }
 
-/// Review m4: a nested `WorkflowProcessed` listener fails after every nested action committed:
-/// the nested workflow's `WorkflowError` says `committed: true`; the run's says `false`, since
+/// Review m4: a nested `ProcedureProcessed` listener fails after every nested action committed:
+/// the nested procedure's `ProcedureError` says `committed: true`; the run's says `false`, since
 /// its own later steps didn't run.
 #[laravel::test(app = with_a_failing_nested_processed_listener)]
-async fn a_nested_finish_failure_is_committed_for_the_nested_workflow(app: Application) -> laravel::Result<()> {
-    let events = event::fake().only::<WorkflowError>();
-    let run = app.workflow(adapter::<OuterDurable>(order())).await;
+async fn a_nested_finish_failure_is_committed_for_the_nested_procedure(app: Application) -> laravel::Result<()> {
+    let events = event::fake().only::<ProcedureError>();
+    let run = app.workflow(adapter::<OuterWorkflow>(order())).await;
     run.assert_failed_with("nested listener failed")
         .assert_step_ran(&format!("{}/{}", Inner::NAME, reserve::NAME))
         .assert_step_not_ran(charge::NAME);
-    let failed = events.dispatched::<WorkflowError>();
-    let committed: Vec<(&str, bool)> = failed.iter().map(|event| (event.workflow, event.committed)).collect();
+    let failed = events.dispatched::<ProcedureError>();
+    let committed: Vec<(&str, bool)> = failed.iter().map(|event| (event.procedure, event.committed)).collect();
     assert_eq!(committed, [(Inner::NAME, true), ("cerebra.tests.outer", false)]);
     Ok(())
 }
 
 /// ADR 0010 D1: a run started before flattening, whose recorded step list has the nested
-/// workflow as one step (or no list at all), keeps running it as one step.
+/// procedure as one step (or no list at all), keeps running it as one step.
 #[laravel::test(app = app)]
 async fn a_run_started_before_flattening_keeps_its_steps(app: Application) -> laravel::Result<()> {
     let legacy = serde_json::json!([reserve::NAME, Inner::NAME, charge::NAME]);
     for recorded in [legacy, serde_json::Value::Null] {
         let run = app
-            .workflow(adapter::<OuterDurable>(order()))
+            .workflow(adapter::<OuterWorkflow>(order()))
             .with_step(cerebra::__private::STARTED, recorded)
             .await;
         run.assert_completed()
@@ -1296,7 +1296,7 @@ async fn a_run_started_before_flattening_keeps_its_steps(app: Application) -> la
     // Inside such a one-step nested run, actions keep the keys they had: `<step key>/<action>`,
     // then `#2` (ADR 0005 D7).
     let run = app
-        .workflow(adapter::<CheckoutDurable>(order()))
+        .workflow(adapter::<CheckoutWorkflow>(order()))
         .with_step(
             cerebra::__private::STARTED,
             serde_json::json!([charge::NAME, Billing::NAME]),
@@ -1316,12 +1316,12 @@ async fn a_run_started_before_flattening_keeps_its_steps(app: Application) -> la
 
 // ------------------------------------------------------------------ failures
 
-/// A failing step fails the run: `ActionError` and `WorkflowError` once each, redacted, and the
+/// A failing step fails the run: `ActionError` and `ProcedureError` once each, redacted, and the
 /// error Laravel keeps holds no secret.
 #[laravel::test(app = app)]
 async fn a_failed_run_is_redacted(app: Application) -> laravel::Result<()> {
     let events = event::fake();
-    let run = app.workflow(adapter::<FailingDurable>(order())).await;
+    let run = app.workflow(adapter::<FailingWorkflow>(order())).await;
     run.assert_failed_with("token [redacted] was rejected");
     run.assert_step_not_ran(charge::NAME);
     assert_eq!(deliveries().await?, ["reserve"], "the failed step rolled back");
@@ -1331,7 +1331,7 @@ async fn a_failed_run_is_redacted(app: Application) -> laravel::Result<()> {
     let action = events.dispatched::<ActionError>();
     assert_eq!(action.len(), 1);
     assert_eq!(action[0].message, "token [redacted] was rejected");
-    let failed = events.dispatched::<WorkflowError>();
+    let failed = events.dispatched::<ProcedureError>();
     assert_eq!(failed.len(), 1);
     assert!(!failed[0].committed);
     assert!(
@@ -1357,10 +1357,10 @@ async fn a_failed_run_is_redacted(app: Application) -> laravel::Result<()> {
         .count();
     assert_eq!((reserved, tried), (1, 2));
     events.assert_dispatched_times::<ActionError>(2);
-    events.assert_dispatched_times::<WorkflowProcessing>(1);
+    events.assert_dispatched_times::<ProcedureProcessing>(1);
     // ADR 0008 D4: the second failure is announced again. `cerebra:failure` is recorded as a
     // failed step, which `workflow:retry` deletes with the step that failed.
-    let failed = events.dispatched::<WorkflowError>();
+    let failed = events.dispatched::<ProcedureError>();
     assert_eq!(failed.len(), 2, "each failure is announced");
     assert!(
         failed
@@ -1384,10 +1384,10 @@ async fn a_failed_run_is_redacted(app: Application) -> laravel::Result<()> {
 /// store, and the v2 one removed.
 #[laravel::test(app = stored)]
 async fn a_run_failed_before_v2_still_announces_its_next_failure(app: Application) -> laravel::Result<()> {
-    let events = event::fake().only::<WorkflowError>();
-    let run = app.workflow(adapter::<FailingDurable>(order())).await;
+    let events = event::fake().only::<ProcedureError>();
+    let run = app.workflow(adapter::<FailingWorkflow>(order())).await;
     run.assert_failed_with("token [redacted] was rejected");
-    events.assert_dispatched_times::<WorkflowError>(1);
+    events.assert_dispatched_times::<ProcedureError>(1);
     let (v1, v2) = (cerebra::__private::FAILED_V1, cerebra::__private::FAILED);
     let seeded = laravel::db::query!(
         "UPDATE workflow_steps SET name = {v1}, status = 'completed', error = NULL WHERE name = {v2}"
@@ -1401,7 +1401,7 @@ async fn a_run_failed_before_v2_still_announces_its_next_failure(app: Applicatio
         .assert_successful();
     run.advance().await;
     run.assert_failed_with("token [redacted] was rejected");
-    events.assert_dispatched_times::<WorkflowError>(2);
+    events.assert_dispatched_times::<ProcedureError>(2);
     let info = run.info().unwrap();
     let status = |name: &str| {
         info.steps()
@@ -1417,7 +1417,7 @@ async fn a_run_failed_before_v2_still_announces_its_next_failure(app: Applicatio
 /// Review minor: an absolute delay becomes a durable `sleep_until`.
 #[laravel::test(app = app)]
 async fn an_absolute_delay_sleeps_until_its_time(app: Application) -> laravel::Result<()> {
-    let run = app.workflow(adapter::<LaterDurable>(order())).await;
+    let run = app.workflow(adapter::<LaterWorkflow>(order())).await;
     run.assert_sleeping();
     assert_eq!(deliveries().await?, ["reserve"]);
     app.travel(30.minutes());
@@ -1434,7 +1434,7 @@ async fn an_absolute_delay_sleeps_until_its_time(app: Application) -> laravel::R
 /// the remaining tries.
 #[laravel::test(app = app)]
 async fn fatal_errors_stay_fatal(app: Application) -> laravel::Result<()> {
-    let run = app.workflow(adapter::<DecliningDurable>(order())).await;
+    let run = app.workflow(adapter::<DecliningWorkflow>(order())).await;
     run.assert_failed_with("card declined")
         .assert_step_tries(decline::NAME, 1);
     Ok(())
@@ -1444,11 +1444,11 @@ async fn fatal_errors_stay_fatal(app: Application) -> laravel::Result<()> {
 /// `fatal` or Laravel's marked it: one try, not three.
 #[laravel::test(app = app)]
 async fn a_redacted_fatal_error_stays_fatal(app: Application) -> laravel::Result<()> {
-    let run = app.workflow(adapter::<SecretFatalDurable>(order())).await;
+    let run = app.workflow(adapter::<SecretFatalWorkflow>(order())).await;
     run.assert_failed_with("card [redacted] declined")
         .assert_step_tries(decline_secretly::NAME, 1);
     assert!(!run.info().unwrap().error().unwrap().contains(SECRET));
-    let run = app.workflow(adapter::<SecretLaravelFatalDurable>(order())).await;
+    let run = app.workflow(adapter::<SecretLaravelFatalWorkflow>(order())).await;
     run.assert_failed_with("card [redacted] declined")
         .assert_step_tries(decline_secretly_with_laravel::NAME, 1);
     Ok(())
@@ -1458,7 +1458,7 @@ async fn a_redacted_fatal_error_stays_fatal(app: Application) -> laravel::Result
 /// minutes, not its 10-second backoff.
 #[laravel::test(app = app)]
 async fn a_redacted_retry_after_keeps_its_time(app: Application) -> laravel::Result<()> {
-    let run = app.workflow(adapter::<SecretRetryDurable>(order())).await;
+    let run = app.workflow(adapter::<SecretRetryWorkflow>(order())).await;
     run.assert_retrying(rate_limited_secretly::NAME);
     let step = run.info().unwrap();
     let step = step
@@ -1484,7 +1484,7 @@ async fn a_redacted_retry_after_keeps_its_time(app: Application) -> laravel::Res
 #[laravel::test(app = app)]
 async fn a_panic_is_redacted(app: Application) -> laravel::Result<()> {
     let events = event::fake().only::<ActionError>();
-    let run = app.workflow(adapter::<PanickingDurable>(order())).await;
+    let run = app.workflow(adapter::<PanickingWorkflow>(order())).await;
     run.assert_failed_with("the step panicked: token [redacted] leaked");
     assert!(!run.info().unwrap().error().unwrap().contains(SECRET));
     // The try that panicked still ends in `ActionError` (ADR 0005 D2).
@@ -1498,7 +1498,7 @@ async fn a_panic_is_redacted(app: Application) -> laravel::Result<()> {
 #[laravel::test(app = app)]
 async fn the_action_timeout_is_the_step_s(app: Application) -> laravel::Result<()> {
     let events = event::fake().only::<ActionError>().only::<ActionProcessed>();
-    let run = app.workflow(adapter::<SlowDurable>(order())).await;
+    let run = app.workflow(adapter::<SlowWorkflow>(order())).await;
     run.assert_failed_with("the step ran longer than its timeout of")
         .assert_step_tries(slow::NAME, 1);
     // The try that timed out still ends in `ActionError` (ADR 0005 D2).
@@ -1519,8 +1519,8 @@ async fn the_action_timeout_is_the_step_s(app: Application) -> laravel::Result<(
 async fn an_after_commit_failure_records_the_step_and_fails_the_run_as_committed(
     app: Application,
 ) -> laravel::Result<()> {
-    let events = event::fake().only::<WorkflowError>().only::<WorkflowProcessed>();
-    let run = app.workflow(adapter::<PlacingDurable>(order())).await;
+    let events = event::fake().only::<ProcedureError>().only::<ProcedureProcessed>();
+    let run = app.workflow(adapter::<PlacingWorkflow>(order())).await;
     run.assert_failed_with("mailer down for [redacted]")
         .assert_step_tries(place::NAME, 1)
         .assert_step_ran(reserve::NAME)
@@ -1529,8 +1529,8 @@ async fn an_after_commit_failure_records_the_step_and_fails_the_run_as_committed
     app.travel(1.hours());
     run.advance().await;
     assert_eq!(deliveries().await?, ["place", "reserve"], "each committed once");
-    events.assert_dispatched_times::<WorkflowProcessed>(1);
-    let failed = events.dispatched::<WorkflowError>();
+    events.assert_dispatched_times::<ProcedureProcessed>(1);
+    let failed = events.dispatched::<ProcedureError>();
     assert_eq!(failed.len(), 1);
     assert!(failed[0].committed);
     assert_eq!(
@@ -1548,16 +1548,16 @@ async fn an_after_commit_failure_records_the_step_and_fails_the_run_as_committed
         .assert_step_tries(place::NAME, 1)
         .assert_step_ran(cerebra::__private::FOLLOW_UPS);
     assert_eq!(deliveries().await?, ["place", "reserve"], "nothing ran again");
-    events.assert_dispatched_times::<WorkflowError>(1);
-    events.assert_dispatched_times::<WorkflowProcessed>(1);
+    events.assert_dispatched_times::<ProcedureError>(1);
+    events.assert_dispatched_times::<ProcedureProcessed>(1);
     Ok(())
 }
 
 /// M2: every action gets a key of its own. The action that is the step gets Laravel's key;
-/// the two charges of the nested workflow get keys derived from their step's, each different.
+/// the two charges of the nested procedure get keys derived from their step's, each different.
 #[laravel::test(app = app)]
 async fn nested_actions_get_keys_of_their_own(app: Application) -> laravel::Result<()> {
-    let run = app.workflow(adapter::<CheckoutDurable>(order())).await;
+    let run = app.workflow(adapter::<CheckoutWorkflow>(order())).await;
     run.assert_completed();
     let id = run.id().to_string();
     let billing = format!("{id}:{}", Billing::NAME);
@@ -1577,13 +1577,15 @@ async fn nested_actions_get_keys_of_their_own(app: Application) -> laravel::Resu
 #[laravel::test(app = app)]
 async fn a_queued_job_carries_no_step_key(app: Application) -> laravel::Result<()> {
     let queue = laravel::queue::fake();
-    app.workflow(adapter::<MailerDurable>(order())).await.assert_completed();
+    app.workflow(adapter::<MailerWorkflow>(order()))
+        .await
+        .assert_completed();
     queue.assert_pushed_times::<soon::Job>(1);
     queue.assert_pushed_where::<soon::Job>(|job| {
         job.job()
             .run
             .as_ref()
-            .is_some_and(|run| run.workflow == Mailing::NAME && run.step_key.is_none())
+            .is_some_and(|run| run.procedure == Mailing::NAME && run.step_key.is_none())
     });
     Ok(())
 }
@@ -1592,20 +1594,20 @@ async fn a_queued_job_carries_no_step_key(app: Application) -> laravel::Result<(
 /// dispatch the event again, and Laravel records the panic redacted.
 #[laravel::test(app = with_a_panicking_processing_listener)]
 async fn a_panicking_event_listener_is_redacted_and_not_retried(app: Application) -> laravel::Result<()> {
-    let events = event::fake().only::<WorkflowError>();
-    let run = app.workflow(adapter::<CancellingDurable>(order())).await;
+    let events = event::fake().only::<ProcedureError>();
+    let run = app.workflow(adapter::<CancellingWorkflow>(order())).await;
     run.assert_failed_with("the step panicked: processing listener saw [redacted]")
         .assert_step_tries(cerebra::__private::STARTED, 1)
         .assert_step_not_ran(reserve::NAME);
     assert!(!run.info().unwrap().error().unwrap().contains(SECRET));
-    events.assert_dispatched_where::<WorkflowError>(|event| !event.committed);
+    events.assert_dispatched_where::<ProcedureError>(|event| !event.committed);
     Ok(())
 }
 
 /// A delayed queued action used twice sleeps twice, under `name:delay` and `name#2:delay`.
 #[laravel::test(app = app)]
 async fn a_repeated_delayed_action_sleeps_under_its_own_name(app: Application) -> laravel::Result<()> {
-    let run = app.workflow(adapter::<TwiceDurable>(order())).await;
+    let run = app.workflow(adapter::<TwiceWorkflow>(order())).await;
     run.assert_sleeping();
     app.travel(1.hours());
     run.advance().await;
@@ -1645,7 +1647,7 @@ async fn start_with_validates_then_takes_start_options(_app: Application) -> lar
 
     let started = Chain::start_with(order(), |start| start.unique("orders.1").purge_when_finished()).await?;
     assert!(matches!(started, workflow::Started::New(_)), "{started:?}");
-    workflows.assert_started_times::<ChainDurable>(1);
+    workflows.assert_started_times::<ChainWorkflow>(1);
     Ok(())
 }
 
@@ -1675,10 +1677,10 @@ async fn stored_text() -> laravel::Result<String> {
 /// The real rows of Laravel's database workflow store hold no secret: the input, every step's
 /// output, the run's output and the stored errors (ADR 0002 D7).
 #[laravel::test(app = stored)]
-async fn stored_workflow_rows_hold_no_secret(app: Application) -> laravel::Result<()> {
-    let failed = app.workflow(adapter::<FailingDurable>(order())).await;
+async fn stored_procedure_rows_hold_no_secret(app: Application) -> laravel::Result<()> {
+    let failed = app.workflow(adapter::<FailingWorkflow>(order())).await;
     failed.assert_failed();
-    let completed = app.workflow(adapter::<RetryingDurable>(order())).await;
+    let completed = app.workflow(adapter::<RetryingWorkflow>(order())).await;
     app.travel(1.minutes());
     completed.advance().await.assert_completed();
 

@@ -1,4 +1,4 @@
-//! `make:workflow`, `make:action` and `make:query`: PHP Brain's generators, for a Rust crate
+//! `make:procedure`, `make:action` and `make:query`: PHP Brain's generators, for a Rust crate
 //! (ADR 0007 D2).
 //!
 //! A file goes under `src/<root>/[<domain>/]<kind>/<name>.rs`, and every module on the way is
@@ -14,16 +14,16 @@ use crate::CerebraConfig;
 /// What a generator makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
-    Workflow,
+    Procedure,
     Action,
     Query,
 }
 
 impl Kind {
-    /// The directory of this kind, Brain's `Workflows`, `Actions` and `Queries`.
+    /// The directory of this kind, Brain's `Procedures`, `Actions` and `Queries`.
     pub(crate) const fn directory(self) -> &'static str {
         match self {
-            Self::Workflow => "workflows",
+            Self::Procedure => "procedures",
             Self::Action => "actions",
             Self::Query => "queries",
         }
@@ -31,7 +31,7 @@ impl Kind {
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Workflow => "workflow",
+            Self::Procedure => "procedure",
             Self::Action => "action",
             Self::Query => "query",
         }
@@ -39,7 +39,7 @@ impl Kind {
 
     fn suffix(self, config: &CerebraConfig) -> &str {
         match self {
-            Self::Workflow => &config.workflow_suffix,
+            Self::Procedure => &config.procedure_suffix,
             Self::Action => &config.action_suffix,
             Self::Query => &config.query_suffix,
         }
@@ -198,7 +198,7 @@ pub(crate) fn names(kind: Kind, name: &str, config: &CerebraConfig) -> Result<Na
         return Err(MakeError::InvalidName(name.to_owned()));
     }
     let item = match kind {
-        Kind::Workflow => pascal(&file),
+        Kind::Procedure => pascal(&file),
         Kind::Action | Kind::Query => file.clone(),
     };
     Ok(Names {
@@ -228,7 +228,7 @@ pub(crate) fn segments(kind: Kind, domain: Option<&str>, config: &CerebraConfig)
     Ok(segments)
 }
 
-/// The existing domains: the directories under the root that hold a `workflows`, `actions` or
+/// The existing domains: the directories under the root that hold a `procedures`, `actions` or
 /// `queries` directory (Brain's `possibleDomains`). With the flat layout the root is `src/`
 /// itself, where the application's other modules live too.
 pub(crate) fn domains(base: &Path, config: &CerebraConfig) -> Vec<String> {
@@ -242,7 +242,7 @@ pub(crate) fn domains(base: &Path, config: &CerebraConfig) -> Vec<String> {
         .flatten()
         .flatten()
         .filter(|entry| {
-            ["workflows", "actions", "queries"]
+            ["procedures", "actions", "queries"]
                 .iter()
                 .any(|kind| entry.path().join(kind).is_dir())
         })
@@ -252,11 +252,11 @@ pub(crate) fn domains(base: &Path, config: &CerebraConfig) -> Vec<String> {
     domains
 }
 
-const WORKFLOW: &str = include_str!("../../stubs/workflow.stub");
+const PROCEDURE: &str = include_str!("../../stubs/procedure.stub");
 const ACTION: &str = include_str!("../../stubs/action.stub");
 const QUERY: &str = include_str!("../../stubs/query.stub");
 const QUERY_MODEL: &str = include_str!("../../stubs/query_model.stub");
-const WORKFLOW_TEST: &str = include_str!("../../stubs/workflow_test.stub");
+const PROCEDURE_TEST: &str = include_str!("../../stubs/procedure_test.stub");
 const ACTION_TEST: &str = include_str!("../../stubs/action_test.stub");
 const QUERY_TEST: &str = include_str!("../../stubs/query_test.stub");
 
@@ -327,7 +327,7 @@ pub(crate) fn generate(
         ("model", model.as_deref().unwrap_or_default()),
     ];
     let (stub, test_stub) = match (kind, &model) {
-        (Kind::Workflow, _) => (WORKFLOW, WORKFLOW_TEST),
+        (Kind::Procedure, _) => (PROCEDURE, PROCEDURE_TEST),
         (Kind::Action, _) => (ACTION, ACTION_TEST),
         (Kind::Query, None) => (QUERY, QUERY_TEST),
         (Kind::Query, Some(_)) => (QUERY_MODEL, QUERY_TEST),
@@ -669,7 +669,7 @@ mod tests {
             root: None,
             use_domains: false,
             use_suffix: false,
-            workflow_suffix: "Workflow".into(),
+            procedure_suffix: "Procedure".into(),
             action_suffix: "Action".into(),
             query_suffix: "Query".into(),
             log: false,
@@ -1059,15 +1059,15 @@ mod tests {
         );
         std::fs::write(
             base.join("src/lib.rs"),
-            "#[cfg(unix)]\npub mod workflows;\n#[cfg(not(unix))]\npub mod workflows;\n",
+            "#[cfg(unix)]\npub mod procedures;\n#[cfg(not(unix))]\npub mod procedures;\n",
         )
         .unwrap();
-        let workflow = Request {
+        let procedure = Request {
             name: "Checkout",
             ..Request::default()
         };
         assert!(matches!(
-            generate(&base, &config(), Kind::Workflow, &workflow),
+            generate(&base, &config(), Kind::Procedure, &procedure),
             Err(MakeError::Unsupported { reason, .. }) if reason.contains("more than once")
         ));
         std::fs::remove_dir_all(&base).unwrap();

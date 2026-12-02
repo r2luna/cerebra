@@ -4,7 +4,7 @@ use crate::StepKind;
 use crate::registry::{self, FieldInfo, StepInfo};
 
 const DOMAIN: &str = "#6C7280";
-const FLOW: &str = "blue";
+const PROC: &str = "blue";
 const ACTION: &str = "yellow";
 const QUERY: &str = "green";
 const SENSITIVE: &str = "red";
@@ -12,14 +12,14 @@ const SENSITIVE: &str = "red";
 /// Which items to print.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Only {
-    pub(crate) workflows: bool,
+    pub(crate) procedures: bool,
     pub(crate) actions: bool,
     pub(crate) queries: bool,
 }
 
 impl Only {
     const fn any(&self) -> bool {
-        self.workflows || self.actions || self.queries
+        self.procedures || self.actions || self.queries
     }
 }
 
@@ -29,13 +29,13 @@ pub(crate) struct Options {
     pub(crate) only: Only,
     pub(crate) filter: Option<String>,
     pub(crate) domain: Option<String>,
-    /// `-v` prints workflows' steps, `-vv` also the payloads' fields.
+    /// `-v` prints procedures' steps, `-vv` also the payloads' fields.
     pub(crate) verbosity: u8,
     pub(crate) use_domains: bool,
     pub(crate) width: usize,
 }
 
-/// One step of a workflow, its nested workflow's steps included.
+/// One step of a procedure, its nested procedure's steps included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Step {
     pub(crate) name: String,
@@ -44,7 +44,7 @@ pub(crate) struct Step {
     pub(crate) steps: Vec<Self>,
 }
 
-/// A workflow, an action or a query, as printed.
+/// A procedure, an action or a query, as printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Item {
     pub(crate) kind: ItemKind,
@@ -59,12 +59,12 @@ pub(crate) struct Item {
 /// The kind of an [`Item`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ItemKind {
-    Workflow,
+    Procedure,
     Action,
     Query,
 }
 
-/// A domain and its items, workflows first, then actions, then queries.
+/// A domain and its items, procedures first, then actions, then queries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Domain {
     pub(crate) name: String,
@@ -75,7 +75,7 @@ impl ItemKind {
     /// The directory items of this kind live in.
     const fn directory(self) -> &'static str {
         match self {
-            Self::Workflow => "workflows",
+            Self::Procedure => "procedures",
             Self::Action => "actions",
             Self::Query => "queries",
         }
@@ -106,7 +106,7 @@ pub(crate) fn domain_of(module: &str, kind: ItemKind, root: Option<&str>) -> Str
     }
 }
 
-/// The group of an item named `name` defined in `module`: the modules between its `workflows`,
+/// The group of an item named `name` defined in `module`: the modules between its `procedures`,
 /// `actions` or `queries` directory and its own file, Brain's subdirectory (ADR 0009 D1). The
 /// file is the last module when it is named after the item, as the generators write it, so
 /// `actions/refunds/partial_refund.rs` is in `refunds`, and so is an item of `actions/refunds.rs`
@@ -133,28 +133,28 @@ fn fields(fields: fn() -> Option<&'static [FieldInfo]>) -> Vec<FieldInfo> {
     fields().map(<[FieldInfo]>::to_vec).unwrap_or_default()
 }
 
-/// The steps of a registered workflow, nested workflows expanded (a workflow listed in its own
+/// The steps of a registered procedure, nested procedures expanded (a procedure listed in its own
 /// steps isn't expanded again).
 fn steps(steps: &[StepInfo], seen: &mut Vec<&'static str>) -> Vec<Step> {
     steps
         .iter()
         .map(|step| {
-            let nested = (step.kind == StepKind::Workflow && !seen.contains(&step.name))
+            let nested = (step.kind == StepKind::Procedure && !seen.contains(&step.name))
                 .then(|| {
-                    registry::workflows()
+                    registry::procedures()
                         .into_iter()
-                        .find(|workflow| workflow.path == step.name)
+                        .find(|procedure| procedure.path == step.name)
                 })
                 .flatten();
-            let steps = nested.map_or_else(Vec::new, |workflow| {
-                seen.push(workflow.path);
-                let expanded = self::steps(&(workflow.steps)(), seen);
+            let steps = nested.map_or_else(Vec::new, |procedure| {
+                seen.push(procedure.path);
+                let expanded = self::steps(&(procedure.steps)(), seen);
                 seen.pop();
                 expanded
             });
             Step {
                 name: nested
-                    .map_or_else(|| short(step.name), |workflow| workflow.name)
+                    .map_or_else(|| short(step.name), |procedure| procedure.name)
                     .to_owned(),
                 kind: step.kind,
                 conditional: step.conditional,
@@ -177,24 +177,24 @@ pub(crate) fn map(root: Option<&str>) -> Vec<Domain> {
             }),
         }
     };
-    for workflow in registry::workflows() {
+    for procedure in registry::procedures() {
         let mut markers = Vec::new();
-        if workflow.durable {
+        if procedure.durable {
             markers.push("durable");
         }
-        if workflow.job.is_some() {
+        if procedure.job.is_some() {
             markers.push("queued");
         }
-        let mut seen = vec![workflow.path];
+        let mut seen = vec![procedure.path];
         add(
-            workflow.module,
+            procedure.module,
             Item {
-                kind: ItemKind::Workflow,
-                name: workflow.name.to_owned(),
+                kind: ItemKind::Procedure,
+                name: procedure.name.to_owned(),
                 markers,
-                steps: steps(&(workflow.steps)(), &mut seen),
-                fields: fields(workflow.fields),
-                group: group_of(workflow.module, ItemKind::Workflow, workflow.name),
+                steps: steps(&(procedure.steps)(), &mut seen),
+                fields: fields(procedure.fields),
+                group: group_of(procedure.module, ItemKind::Procedure, procedure.name),
             },
         );
     }
@@ -246,7 +246,7 @@ pub(crate) fn map(root: Option<&str>) -> Vec<Domain> {
     domains.sort_by(|a, b| a.name.cmp(&b.name));
     for domain in &mut domains {
         domain.items.sort_by_key(|item| match item.kind {
-            ItemKind::Workflow => 0,
+            ItemKind::Procedure => 0,
             ItemKind::Action => 1,
             ItemKind::Query => 2,
         });
@@ -258,11 +258,11 @@ fn matches(filter: Option<&str>, name: &str) -> bool {
     filter.is_none_or(|filter| name.to_lowercase().contains(&filter.to_lowercase()))
 }
 
-/// The item as printed under `options`, or `None` when it is filtered out. A workflow whose name
+/// The item as printed under `options`, or `None` when it is filtered out. A procedure whose name
 /// doesn't match is kept with its matching steps (Brain's `filterElement`).
 fn filtered(item: &Item, options: &Options) -> Option<Item> {
     let wanted = match item.kind {
-        ItemKind::Workflow => options.only.workflows,
+        ItemKind::Procedure => options.only.procedures,
         ItemKind::Action => options.only.actions,
         ItemKind::Query => options.only.queries,
     };
@@ -279,7 +279,7 @@ fn filtered(item: &Item, options: &Options) -> Option<Item> {
         .filter(|step| matches(filter, &step.name))
         .cloned()
         .collect();
-    (item.kind == ItemKind::Workflow && !steps.is_empty()).then(|| Item { steps, ..item.clone() })
+    (item.kind == ItemKind::Procedure && !steps.is_empty()).then(|| Item { steps, ..item.clone() })
 }
 
 fn dots(width: usize, used: usize) -> String {
@@ -382,7 +382,7 @@ fn item_lines(lines: &mut Vec<String>, item: &Item, last: bool, tree: bool, opti
         (String::new(), String::new(), 0)
     };
     let (label, color) = match item.kind {
-        ItemKind::Workflow => ("FLOW", FLOW),
+        ItemKind::Procedure => ("PROC", PROC),
         ItemKind::Action => ("ACTN", ACTION),
         ItemKind::Query => ("QERY", QUERY),
     };
@@ -393,12 +393,12 @@ fn item_lines(lines: &mut Vec<String>, item: &Item, last: bool, tree: bool, opti
         escape(&item.name),
         dots(options.width, used)
     ));
-    // Every step of a workflow shares its payload: its fields are listed once, under it.
+    // Every step of a procedure shares its payload: its fields are listed once, under it.
     if options.verbosity >= 2 {
         field_lines(lines, &item.fields, &child, 9);
     }
     let show_steps = options.verbosity >= 1 || (options.only.any() && options.filter.is_some());
-    if item.kind == ItemKind::Workflow && show_steps {
+    if item.kind == ItemKind::Procedure && show_steps {
         step_lines(lines, &item.steps, &child, prefix_width, options);
     }
 }
@@ -412,7 +412,7 @@ fn step_lines(lines: &mut Vec<String>, steps: &[Step], parent: &str, parent_widt
         let is_last = index == last;
         let connector = if is_last { "└── " } else { "├── " };
         let (letter, color) = match step.kind {
-            StepKind::Workflow => ("W", FLOW),
+            StepKind::Procedure => ("P", PROC),
             StepKind::Action | StepKind::Queued => ("A", ACTION),
         };
         let mut markers = Vec::new();
@@ -469,22 +469,26 @@ mod tests {
     fn the_domain_is_the_module_before_the_kind_directory() {
         assert_eq!(
             domain_of(
-                "app::cerebra::billing::workflows::checkout",
-                ItemKind::Workflow,
+                "app::cerebra::billing::procedures::checkout",
+                ItemKind::Procedure,
                 Some("cerebra")
             ),
             "billing"
         );
         assert_eq!(
-            domain_of("app::cerebra::workflows::checkout", ItemKind::Workflow, Some("cerebra")),
+            domain_of(
+                "app::cerebra::procedures::checkout",
+                ItemKind::Procedure,
+                Some("cerebra")
+            ),
             ""
         );
         assert_eq!(
-            domain_of("app::logic::workflows::x", ItemKind::Workflow, Some("app/logic")),
+            domain_of("app::logic::procedures::x", ItemKind::Procedure, Some("app/logic")),
             ""
         );
         assert_eq!(
-            domain_of("app::workflows::x", ItemKind::Workflow, None),
+            domain_of("app::procedures::x", ItemKind::Procedure, None),
             "",
             "the crate isn't a domain"
         );
@@ -529,14 +533,14 @@ mod tests {
                 name: "billing_ops".to_owned(),
                 items: vec![
                     item(
-                        ItemKind::Workflow,
+                        ItemKind::Procedure,
                         "Checkout",
                         vec!["durable"],
                         vec![
                             step("charge", StepKind::Action, vec![]),
                             step(
                                 "Receipt",
-                                StepKind::Workflow,
+                                StepKind::Procedure,
                                 vec![step("mail", StepKind::Queued, vec![])],
                             ),
                         ],
@@ -584,10 +588,10 @@ mod tests {
                 "               → token: SensitiveString [sensitive]",
                 "",
                 "  BILLING OPS",
-                "  ├── FLOW  Checkout ····················· durable",
+                "  ├── PROC  Checkout ····················· durable",
                 "  │            → token: SensitiveString [sensitive]",
                 "  │          ├── 1. A charge ·············· run_if",
-                "  │          └── 2. W Receipt ····················",
+                "  │          └── 2. P Receipt ····················",
                 "  │                     └── 1. A mail ····· queued",
                 "  └── QERY  totals ·······························",
                 "               → token: SensitiveString [sensitive]",
@@ -611,7 +615,7 @@ mod tests {
             [
                 "ACTN  audit ··················",
                 "",
-                "FLOW  Checkout ······· durable",
+                "PROC  Checkout ······· durable",
                 "QERY  totals ·················",
                 "",
             ]
@@ -646,8 +650,8 @@ mod tests {
         );
         assert_eq!(
             group_of(
-                "app::workflows::admin::users::register_user",
-                ItemKind::Workflow,
+                "app::procedures::admin::users::register_user",
+                ItemKind::Procedure,
                 "RegisterUser"
             ),
             Some("admin/users".to_owned())
@@ -710,7 +714,7 @@ mod tests {
         let map = vec![Domain {
             name: String::new(),
             items: vec![
-                grouped(ItemKind::Workflow, "RootWorkflow", None),
+                grouped(ItemKind::Procedure, "RootProcedure", None),
                 grouped(ItemKind::Action, "AuthAction", Some("auth")),
                 grouped(ItemKind::Action, "AuthAction2", Some("auth")),
                 grouped(ItemKind::Query, "AuthQuery", Some("auth")),
@@ -721,8 +725,8 @@ mod tests {
             lines,
             [
                 format!(
-                    "<fg=blue;options=bold>FLOW</>  <fg=white>RootWorkflow</><fg=#6C7280> {}</>",
-                    "·".repeat(52)
+                    "<fg=blue;options=bold>PROC</>  <fg=white>RootProcedure</><fg=#6C7280> {}</>",
+                    "·".repeat(51)
                 ),
                 String::new(),
                 "<fg=#6C7280;options=bold>AUTH</>".to_owned(),

@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use cerebra::events::{ActionError, WorkflowError};
+use cerebra::events::{ActionError, ProcedureError};
 use cerebra::prelude::*;
 use cerebra::{Error, REDACTED, Sensitive, SensitiveString, Stored, WITHHELD};
 use laravel::event::{self, Event};
@@ -367,10 +367,10 @@ pub async fn rotate_and_fail(input: &mut Input) -> laravel::Result<()> {
     ))
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Rotate;
 
-impl Workflow for Rotate {
+impl Procedure for Rotate {
     type Payload = Input;
 
     fn steps() -> Steps<Input> {
@@ -391,7 +391,7 @@ async fn both_error_events_hide_a_replaced_token(_app: Application) {
         "revoking [redacted] failed"
     );
     assert_eq!(
-        events.dispatched::<WorkflowError>()[0].message,
+        events.dispatched::<ProcedureError>()[0].message,
         "revoking [redacted] failed"
     );
     let standalone = event::fake();
@@ -415,10 +415,10 @@ pub async fn rotate_later(input: &mut Input) -> laravel::Result<()> {
 #[cerebra::action]
 pub async fn touch(_input: &mut Input) {}
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct RotateLater;
 
-impl Workflow for RotateLater {
+impl Procedure for RotateLater {
     type Payload = Input;
 
     fn steps() -> Steps<Input> {
@@ -435,9 +435,9 @@ async fn a_committed_follow_up_hides_an_earlier_token(_app: Application) {
         .await
         .expect_err("after commit");
     assert!(error.is::<laravel::db::AfterCommitError>(), "{error}");
-    let workflow = events.dispatched::<WorkflowError>();
-    assert!(workflow[0].committed);
-    assert_hidden(&workflow[0].message);
+    let procedure = events.dispatched::<ProcedureError>();
+    assert!(procedure[0].committed);
+    assert_hidden(&procedure[0].message);
 }
 
 // ------------------------------------------------------------------ validation messages

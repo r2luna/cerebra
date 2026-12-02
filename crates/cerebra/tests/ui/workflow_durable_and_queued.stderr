@@ -1,5 +1,0 @@
-error: a workflow is `durable` or `queued`, not both: a durable run already advances in queue workers
- --> tests/ui/workflow_durable_and_queued.rs:7:30
-  |
-7 | #[cerebra::workflow(durable, queued, name = "orders.place")]
-  |                              ^^^^^^

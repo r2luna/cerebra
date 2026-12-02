@@ -1,6 +1,6 @@
 //! The generators' output compiles, through the generated crate root (ADR 0007 D2).
 //!
-//! `make:workflow`, `make:action` and `make:query` run in a temporary crate whose library is
+//! `make:procedure`, `make:action` and `make:query` run in a temporary crate whose library is
 //! named `shop_app`, under three configurations, and what they write must equal
 //! `tests/generated/`, byte for byte. This test crate compiles those files as its own modules:
 //! the generated `src/lib.rs` is included in `app_root`, whose `#[path]` makes its module
@@ -110,7 +110,7 @@ async fn the_generators_write_the_golden_files() {
 
     let defaults = generator(crate_dir.path(), &[]);
     for command in [
-        "make:workflow RegisterUser --test",
+        "make:procedure RegisterUser --test",
         "make:action create_user --test",
         "make:query FindUsers --model User --test",
         "make:query count_orders",
@@ -122,7 +122,7 @@ async fn the_generators_write_the_golden_files() {
         &[("CEREBRA_USE_DOMAINS", "true"), ("CEREBRA_USE_SUFFIX", "true")],
     );
     for command in [
-        "make:workflow Checkout billing",
+        "make:procedure Checkout billing",
         "make:action charge_card billing --test",
     ] {
         domains.command(command).await.assert_successful();

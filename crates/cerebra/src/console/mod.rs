@@ -1,4 +1,4 @@
-//! Cerebra's console commands (ADR 0007): `make:workflow`, `make:action`, `make:query`,
+//! Cerebra's console commands (ADR 0007): `make:procedure`, `make:action`, `make:query`,
 //! `cerebra:show` and `cerebra:run`. The provider discovers them with `app.discover`.
 
 pub(crate) mod make;
@@ -12,10 +12,10 @@ use laravel::console::{Console, command};
 use self::make::{Kind, Request};
 use crate::CerebraConfig;
 
-/// Create a workflow: its payload struct and its step list.
-#[command("make:workflow")]
-pub async fn make_workflow(
-    /// The workflow's name, such as `RegisterUser`.
+/// Create a procedure: its payload struct and its step list.
+#[command("make:procedure")]
+pub async fn make_procedure(
+    /// The procedure's name, such as `RegisterUser`.
     name: Option<String>,
     /// Its domain, with `CEREBRA_USE_DOMAINS=true`.
     domain: Option<String>,
@@ -25,7 +25,7 @@ pub async fn make_workflow(
     config: Section<CerebraConfig>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
-    make(Kind::Workflow, name, domain, None, test, &config, console).await
+    make(Kind::Procedure, name, domain, None, test, &config, console).await
 }
 
 /// Create an action: an `async fn` over a payload.
@@ -121,14 +121,14 @@ async fn make(
     }
 }
 
-/// Show every workflow, action and query, by domain (Brain's `brain:show`). `-v` lists each
-/// workflow's steps, `-vv` the payloads' fields.
+/// Show every procedure, action and query, by domain (Brain's `brain:show`). `-v` lists each
+/// procedure's steps, `-vv` the payloads' fields.
 #[command("cerebra:show")]
 #[allow(clippy::fn_params_excessive_bools, reason = "the command's flags")]
 pub async fn cerebra_show(
-    /// Show only workflows, with their steps.
+    /// Show only procedures, with their steps.
     #[arg(short, long)]
-    workflows: bool,
+    procedures: bool,
     /// Show only actions.
     #[arg(short, long)]
     actions: bool,
@@ -151,7 +151,7 @@ pub async fn cerebra_show(
     };
     let options = show::Options {
         only: show::Only {
-            workflows,
+            procedures,
             actions,
             queries,
         },
@@ -162,7 +162,7 @@ pub async fn cerebra_show(
         width: width(std::env::var("COLUMNS").ok().as_deref()),
     };
     let Some(lines) = show::lines(&show::map(config.root_dir()), &options) else {
-        console.error("Cerebra found no workflows, actions or queries.");
+        console.error("Cerebra found no procedures, actions or queries.");
         return Ok(1);
     };
     for line in lines {
@@ -179,7 +179,7 @@ pub(crate) fn width(columns: Option<&str>) -> usize {
         .unwrap_or(80)
 }
 
-/// Run a workflow or an action now, or send it, after asking for its payload (Brain's
+/// Run a procedure or an action now, or send it, after asking for its payload (Brain's
 /// `brain:run`). Sensitive fields are asked for without echo, masked in the preview, and never
 /// written to `storage/cerebra/history.json`.
 #[command("cerebra:run")]

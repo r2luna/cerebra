@@ -2,7 +2,7 @@
 //!
 //! Brain test names are quoted in each doc comment. Not ported: the `Process`/`Task` variants
 //! (deprecated, never ported) and the `Context::add('brain.sensitive_keys')` merge tests, whose
-//! runtime key merging doesn't exist here: a workflow and its actions share one payload type, so
+//! runtime key merging doesn't exist here: a procedure and its actions share one payload type, so
 //! they share its keys by construction.
 
 #![allow(
@@ -19,8 +19,8 @@ use std::fmt::Debug;
 use std::sync::{Arc, Mutex};
 
 use cerebra::events::{
-    ActionCancelled, ActionError, ActionProcessed, ActionProcessing, ActionSkipped, WorkflowError, WorkflowProcessed,
-    WorkflowProcessing,
+    ActionCancelled, ActionError, ActionProcessed, ActionProcessing, ActionSkipped, ProcedureError, ProcedureProcessed,
+    ProcedureProcessing,
 };
 use cerebra::prelude::*;
 use cerebra::{Error, REDACTED, Sensitive, SensitiveString, Stored};
@@ -105,12 +105,12 @@ fn never(_: &SignUp) -> bool {
     false
 }
 
-macro_rules! sign_up_workflow {
+macro_rules! sign_up_procedure {
     ($($name:ident => [$($step:tt)*];)*) => {$(
-        #[cerebra::workflow]
+        #[cerebra::procedure]
         pub struct $name;
 
-        impl Workflow for $name {
+        impl Procedure for $name {
             type Payload = SignUp;
 
             fn steps() -> Steps<SignUp> {
@@ -120,7 +120,7 @@ macro_rules! sign_up_workflow {
     )*};
 }
 
-sign_up_workflow! {
+sign_up_procedure! {
     Register => [create_user, change_password];
     Leaky => [leaky];
     CancelBeforeSecret => [cancelling, create_user];
@@ -216,12 +216,12 @@ fn a_payload_without_sensitive_fields_has_no_keys() {
     assert_eq!(cerebra::redact("nothing to hide", &()), "nothing to hide");
 }
 
-/// "inherits sensitive keys from the workflow to actions without #[Sensitive]", "merges
-/// workflow-level and action-level sensitive keys", and F6 "flags inherited sensitive
+/// "inherits sensitive keys from the procedure to actions without #[Sensitive]", "merges
+/// procedure-level and action-level sensitive keys", and F6 "flags inherited sensitive
 /// properties in the brain map": the registry reports the same keys for both.
 #[laravel::test]
-fn actions_inherit_their_workflow_s_sensitive_keys() {
-    let workflow = cerebra::registry::workflows()
+fn actions_inherit_their_procedure_s_sensitive_keys() {
+    let procedure = cerebra::registry::procedures()
         .into_iter()
         .find(|info| info.path == Register::NAME)
         .expect("registered");
@@ -229,8 +229,8 @@ fn actions_inherit_their_workflow_s_sensitive_keys() {
         .into_iter()
         .find(|info| info.path == create_user::NAME)
         .expect("registered");
-    assert_eq!((workflow.sensitive)(), ["password", "credit_card"]);
-    assert_eq!((action.sensitive)(), (workflow.sensitive)());
+    assert_eq!((procedure.sensitive)(), ["password", "credit_card"]);
+    assert_eq!((action.sensitive)(), (procedure.sensitive)());
 }
 
 // ------------------------------------------------------------------ SensitiveValue
@@ -330,11 +330,11 @@ async fn action_events_carry_a_redacted_snapshot(_app: Application) -> laravel::
 
 /// F1 "merges the parent sensitive keys into a sub-flow without #[Sensitive]".
 #[laravel::test(app = common::create)]
-async fn a_nested_workflow_redacts_with_the_same_keys(_app: Application) -> laravel::Result<()> {
+async fn a_nested_procedure_redacts_with_the_same_keys(_app: Application) -> laravel::Result<()> {
     let events = event::fake();
     Parent::run(sign_up()).await?;
     let processing = events.dispatched::<ActionProcessing>();
-    assert_eq!(processing[0].workflow.as_deref(), Some(Child::NAME));
+    assert_eq!(processing[0].procedure.as_deref(), Some(Child::NAME));
     assert_eq!(processing[0].payload["password"], REDACTED);
     assert_hidden(&format!("{:?}", events.dispatched::<ActionSkipped>()[0]));
     Ok(())
@@ -386,10 +386,10 @@ async fn error_messages_in_events_are_redacted(_app: Application) {
     let error = Leaky::run(sign_up()).await.expect_err("invalid credentials");
     assert_eq!(error.to_string(), format!("Invalid credentials: {PASSWORD}"));
     let action = events.dispatched::<ActionError>();
-    let workflow = events.dispatched::<WorkflowError>();
+    let procedure = events.dispatched::<ProcedureError>();
     assert_eq!(action[0].message, "Invalid credentials: [redacted]");
-    assert_eq!(workflow[0].message, "Invalid credentials: [redacted]");
-    assert_hidden(&format!("{:?} {:?}", action[0], workflow[0]));
+    assert_eq!(procedure[0].message, "Invalid credentials: [redacted]");
+    assert_hidden(&format!("{:?} {:?}", action[0], procedure[0]));
 }
 
 /// F10 "... in the finalize middleware": an action run on its own.
@@ -399,7 +399,7 @@ async fn a_standalone_action_error_is_redacted(_app: Application) {
     assert!(leaky::run(&mut sign_up()).await.is_err());
     let action = events.dispatched::<ActionError>();
     assert_eq!(action[0].message, "Invalid credentials: [redacted]");
-    assert!(action[0].workflow.is_none());
+    assert!(action[0].procedure.is_none());
     assert_hidden(&format!("{:?}", action[0]));
 }
 
@@ -409,9 +409,9 @@ fn recorded(events: &event::EventFake) -> Vec<String> {
         into.extend(events.dispatched::<T>().iter().map(|event| format!("{:?}", **event)));
     }
     let mut shown = Vec::new();
-    each::<WorkflowProcessing>(events, &mut shown);
-    each::<WorkflowProcessed>(events, &mut shown);
-    each::<WorkflowError>(events, &mut shown);
+    each::<ProcedureProcessing>(events, &mut shown);
+    each::<ProcedureProcessed>(events, &mut shown);
+    each::<ProcedureError>(events, &mut shown);
     each::<ActionProcessing>(events, &mut shown);
     each::<ActionProcessed>(events, &mut shown);
     each::<ActionSkipped>(events, &mut shown);
@@ -428,17 +428,17 @@ async fn no_event_or_error_ever_shows_a_secret(_app: Application) {
 
     let events = event::fake();
     assert_eq!(Register::run(sign_up()).await.expect("registers").user_id, Some(1));
-    events.assert_dispatched_times::<WorkflowProcessing>(1);
+    events.assert_dispatched_times::<ProcedureProcessing>(1);
     events.assert_dispatched_times::<ActionProcessing>(2);
     events.assert_dispatched_times::<ActionProcessed>(2);
-    events.assert_dispatched_times::<WorkflowProcessed>(1);
+    events.assert_dispatched_times::<ProcedureProcessed>(1);
     shown.extend(recorded(&events));
     drop(events);
 
     let events = event::fake();
     Parent::run(sign_up()).await.expect("runs");
     events.assert_dispatched_times::<ActionSkipped>(1);
-    events.assert_dispatched_times::<WorkflowProcessing>(2);
+    events.assert_dispatched_times::<ProcedureProcessing>(2);
     shown.extend(recorded(&events));
     drop(events);
 
@@ -451,7 +451,7 @@ async fn no_event_or_error_ever_shows_a_secret(_app: Application) {
     let events = event::fake();
     assert_eq!(Leaky::run(sign_up()).await.expect_err("fails").status().as_u16(), 401);
     events.assert_dispatched_times::<ActionError>(1);
-    events.assert_dispatched_times::<WorkflowError>(1);
+    events.assert_dispatched_times::<ProcedureError>(1);
     shown.extend(recorded(&events));
     drop(events);
 
@@ -545,7 +545,7 @@ fn tracing_fields_never_show_a_secret() {
     let lines = Lines::default();
     let payload = sign_up();
     tracing::subscriber::with_default(tracing_subscriber::registry().with(lines.clone()), || {
-        // Callsite interest is cached globally; see `steps_run_inside_a_workflow_span`.
+        // Callsite interest is cached globally; see `steps_run_inside_a_procedure_span`.
         tracing::callsite::rebuild_interest_cache();
         tracing::info!(
             email = %payload.email,

@@ -1,5 +1,9 @@
 # ADR 0001: Cerebra design, checked against Laravel Rust 0.1.4
 
+> **Renamed since:** Cerebra's *workflows* are now *procedures* ([ADR 0011](0011-rename-procedure.md)).
+> This ADR keeps the old names as history: read `Workflow` as `Procedure`, `#[cerebra::workflow]`
+> as `#[cerebra::procedure]`, and a durable workflow's `<Name>Durable` adapter as `<Name>Workflow`.
+
 - **Status:** Proposed (Phase 0 output, waiting for maintainer approval)
 - **Date:** 2026-12-01
 - **Laravel Rust version:** `laravel-rust = "=0.1.4"` (published 2026-12-01; 0.1.0 came out

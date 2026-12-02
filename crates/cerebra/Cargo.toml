@@ -1,6 +1,6 @@
 [package]
 name = "cerebra"
-description = "Workflows, actions and queries for Laravel Rust: business logic in small, testable, observable steps"
+description = "Procedures, actions and queries for Laravel Rust: business logic in small, testable, observable steps"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,7 @@ authors.workspace = true
 publish.workspace = true
 readme = "../../README.md"
 documentation = "https://docs.rs/cerebra"
-keywords = ["laravel", "workflow", "actions", "ddd", "queue"]
+keywords = ["laravel", "procedure", "actions", "ddd", "queue"]
 categories = ["web-programming", "development-tools"]
 include = ["src/**/*.rs", "stubs/*.stub", "Cargo.toml", "LICENSE.md"]
 

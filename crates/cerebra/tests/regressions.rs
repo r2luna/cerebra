@@ -12,7 +12,7 @@ mod common;
 use std::future::{pending, poll_fn};
 use std::task::Poll;
 
-use cerebra::events::{ActionError, WorkflowError, WorkflowProcessed, WorkflowProcessing};
+use cerebra::events::{ActionError, ProcedureError, ProcedureProcessed, ProcedureProcessing};
 use cerebra::prelude::*;
 use cerebra::{CerebraServiceProvider, current_run};
 use laravel::db::AfterCommitError;
@@ -48,10 +48,10 @@ pub async fn reject_token(_payload: &mut Entry) -> laravel::Result<()> {
     Err(laravel::abort_with(422, "Invalid token: phase1-secret-marker"))
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Insert;
 
-impl Workflow for Insert {
+impl Procedure for Insert {
     type Payload = Entry;
 
     fn steps() -> Steps<Entry> {
@@ -59,10 +59,10 @@ impl Workflow for Insert {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct InsertThenFail;
 
-impl Workflow for InsertThenFail {
+impl Procedure for InsertThenFail {
     type Payload = Entry;
 
     fn steps() -> Steps<Entry> {
@@ -70,10 +70,10 @@ impl Workflow for InsertThenFail {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct InsertWithFollowUp;
 
-impl Workflow for InsertWithFollowUp {
+impl Procedure for InsertWithFollowUp {
     type Payload = Entry;
 
     fn steps() -> Steps<Entry> {
@@ -96,10 +96,10 @@ pub async fn reject_credentials(payload: &mut Credentials) -> laravel::Result<()
     ))
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Reject;
 
-impl Workflow for Reject {
+impl Procedure for Reject {
     type Payload = Credentials;
 
     fn steps() -> Steps<Credentials> {
@@ -107,10 +107,10 @@ impl Workflow for Reject {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Wait;
 
-impl Workflow for Wait {
+impl Procedure for Wait {
     type Payload = ();
 
     fn steps() -> Steps<()> {
@@ -118,10 +118,10 @@ impl Workflow for Wait {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Other;
 
-impl Workflow for Other {
+impl Procedure for Other {
     type Payload = ();
 
     fn steps() -> Steps<()> {
@@ -129,7 +129,7 @@ impl Workflow for Other {
     }
 }
 
-/// A test application on a fresh SQLite **file**, without `refresh_database`: the workflow's
+/// A test application on a fresh SQLite **file**, without `refresh_database`: the procedure's
 /// transaction is a real root transaction, so commits and rollbacks are real. (Under
 /// `refresh_database` it would be a savepoint inside the test's uncommitted transaction.)
 fn on_a_real_database() -> ApplicationBuilder {
@@ -158,8 +158,8 @@ async fn entries() -> laravel::Result<usize> {
 fn with_a_suspending_listener() -> Application {
     common::configure()
         .with_events(|events, _| {
-            events.listen(async |event: Event<WorkflowProcessing>| {
-                if event.workflow == Wait::NAME {
+            events.listen(async |event: Event<ProcedureProcessing>| {
+                if event.procedure == Wait::NAME {
                     pending::<()>().await;
                 }
             });
@@ -191,8 +191,8 @@ async fn a_sibling_run_has_no_parent(_app: Application) -> laravel::Result<()> {
     let _suspended = suspended_wait().await;
     let events = event::fake();
     Other::run(()).await?;
-    events.assert_dispatched_where::<WorkflowProcessing>(|event| {
-        event.workflow == Other::NAME && event.parent_run_id.is_none()
+    events.assert_dispatched_where::<ProcedureProcessing>(|event| {
+        event.procedure == Other::NAME && event.parent_run_id.is_none()
     });
     Ok(())
 }
@@ -220,8 +220,8 @@ async fn a_failing_root_run_really_rolls_back(_app: Application) -> laravel::Res
     let events = event::fake();
     assert!(InsertThenFail::run(Entry { id: 1 }).await.is_err());
     assert_eq!(entries().await?, 0);
-    events.assert_dispatched_where::<WorkflowError>(|event| !event.committed && event.status == 422);
-    events.assert_not_dispatched::<WorkflowProcessed>();
+    events.assert_dispatched_where::<ProcedureError>(|event| !event.committed && event.status == 422);
+    events.assert_not_dispatched::<ProcedureProcessed>();
     Ok(())
 }
 
@@ -237,16 +237,16 @@ async fn an_after_commit_failure_is_reported_as_committed(_app: Application) -> 
         "the typed error reaches the caller: {error}"
     );
     assert_eq!(entries().await?, 1, "the data stayed committed");
-    events.assert_dispatched_times::<WorkflowProcessed>(1);
-    events.assert_dispatched_where::<WorkflowError>(|event| event.committed);
-    events.assert_not_dispatched_where::<WorkflowError>(|event| !event.committed);
+    events.assert_dispatched_times::<ProcedureProcessed>(1);
+    events.assert_dispatched_where::<ProcedureError>(|event| event.committed);
+    events.assert_not_dispatched_where::<ProcedureError>(|event| !event.committed);
     Ok(())
 }
 
 fn real_database_with_failing_processed_listener() -> Application {
     on_a_real_database()
         .with_events(|events, _| {
-            events.listen(async |_: Event<WorkflowProcessed>| -> laravel::Result<()> {
+            events.listen(async |_: Event<ProcedureProcessed>| -> laravel::Result<()> {
                 Err(laravel::abort_with(500, "processed listener failed"))
             });
         })
@@ -258,23 +258,23 @@ fn real_database_with_failing_processed_listener() -> Application {
 #[laravel::test(app = real_database_with_failing_processed_listener)]
 async fn an_after_commit_failure_wins_over_a_failing_processed_listener(_app: Application) -> laravel::Result<()> {
     assert_eq!(entries().await?, 0);
-    let events = event::fake().only::<WorkflowError>();
+    let events = event::fake().only::<ProcedureError>();
     let error = InsertWithFollowUp::run(Entry { id: 1 }).await.expect_err("both fail");
     assert!(error.is::<AfterCommitError>(), "{error}");
-    events.assert_dispatched_where::<WorkflowError>(|event| event.committed);
+    events.assert_dispatched_where::<ProcedureError>(|event| event.committed);
     Ok(())
 }
 
 // ------------------------------------------------------------------ Minor: listener failures
 
 #[laravel::test(app = real_database_with_failing_processed_listener)]
-async fn a_failing_processed_listener_emits_a_committed_workflow_error(_app: Application) -> laravel::Result<()> {
+async fn a_failing_processed_listener_emits_a_committed_procedure_error(_app: Application) -> laravel::Result<()> {
     assert_eq!(entries().await?, 0);
-    let events = event::fake().only::<WorkflowError>();
+    let events = event::fake().only::<ProcedureError>();
     let error = Insert::run(Entry { id: 1 }).await.expect_err("the listener fails");
     assert!(error.to_string().contains("processed listener failed"), "{error}");
     assert_eq!(entries().await?, 1, "the steps' data is committed");
-    events.assert_dispatched_where::<WorkflowError>(|event| event.committed && event.workflow == Insert::NAME);
+    events.assert_dispatched_where::<ProcedureError>(|event| event.committed && event.procedure == Insert::NAME);
     Ok(())
 }
 
@@ -286,8 +286,8 @@ fn with_failing_action_and_start_listeners() -> Application {
                     Err(laravel::abort_with(500, "action listener failed"))
                 },
             );
-            events.listen(async |event: Event<WorkflowProcessing>| -> laravel::Result<()> {
-                if event.workflow == Other::NAME {
+            events.listen(async |event: Event<ProcedureProcessing>| -> laravel::Result<()> {
+                if event.procedure == Other::NAME {
                     return Err(laravel::abort_with(500, "processing listener failed"));
                 }
                 Ok(())
@@ -299,21 +299,21 @@ fn with_failing_action_and_start_listeners() -> Application {
 #[laravel::test(app = with_failing_action_and_start_listeners)]
 async fn a_failing_action_listener_emits_action_error_and_rolls_back(_app: Application) -> laravel::Result<()> {
     assert_eq!(entries().await?, 0);
-    let events = event::fake().only::<WorkflowError>().only::<ActionError>();
+    let events = event::fake().only::<ProcedureError>().only::<ActionError>();
     let error = Insert::run(Entry { id: 1 }).await.expect_err("the listener fails");
     assert!(error.to_string().contains("action listener failed"), "{error}");
     assert_eq!(entries().await?, 0, "rolled back");
     events.assert_dispatched_where::<ActionError>(|event| event.action == insert_entry::NAME);
-    events.assert_dispatched_where::<WorkflowError>(|event| !event.committed);
+    events.assert_dispatched_where::<ProcedureError>(|event| !event.committed);
     Ok(())
 }
 
 #[laravel::test(app = with_failing_action_and_start_listeners)]
-async fn a_failing_processing_listener_emits_workflow_error(_app: Application) {
-    let events = event::fake().only::<WorkflowError>();
+async fn a_failing_processing_listener_emits_procedure_error(_app: Application) {
+    let events = event::fake().only::<ProcedureError>();
     let error = Other::run(()).await.expect_err("the listener fails");
     assert!(error.to_string().contains("processing listener failed"), "{error}");
-    events.assert_dispatched_where::<WorkflowError>(|event| !event.committed && event.workflow == Other::NAME);
+    events.assert_dispatched_where::<ProcedureError>(|event| !event.committed && event.procedure == Other::NAME);
 }
 
 // ------------------------------------------------------------------ Major 3: no raw secrets (redacted by value since Phase 2)
@@ -330,13 +330,13 @@ async fn error_events_never_carry_a_sensitive_value(_app: Application) {
         "the caller keeps the original error: {error}"
     );
     let action = events.dispatched::<ActionError>();
-    let workflow = events.dispatched::<WorkflowError>();
-    assert_eq!((action.len(), workflow.len()), (1, 1));
+    let procedure = events.dispatched::<ProcedureError>();
+    assert_eq!((action.len(), procedure.len()), (1, 1));
     assert!(!format!("{:?}", *action[0]).contains("phase1-secret-marker"));
-    assert!(!format!("{:?}", *workflow[0]).contains("phase1-secret-marker"));
-    assert_eq!((action[0].status, workflow[0].status), (422, 422));
+    assert!(!format!("{:?}", *procedure[0]).contains("phase1-secret-marker"));
+    assert_eq!((action[0].status, procedure[0].status), (422, 422));
     assert_eq!(action[0].message, "Invalid token: [redacted]");
-    assert_eq!(workflow[0].message, "Invalid token: [redacted]");
+    assert_eq!(procedure[0].message, "Invalid token: [redacted]");
 }
 
 // ------------------------------------------------------------------ Minor: relative paths

@@ -1,11 +1,13 @@
 use cerebra::prelude::*;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Order;
 impl cerebra::Payload for Order {}
 
-pub struct Checkout;
+#[cerebra::procedure(durable)]
+pub struct PlaceOrder;
 
-impl Workflow for Checkout {
+impl Procedure for PlaceOrder {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {

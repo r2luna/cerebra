@@ -1,0 +1,5 @@
+error: `#[cerebra::procedure]` goes on a struct, such as `pub struct RegisterUserProcedure;`
+ --> tests/ui/procedure_on_function.rs:2:1
+  |
+2 | pub fn checkout() {}
+  | ^^^^^^^^^^^^^^^^^^^^

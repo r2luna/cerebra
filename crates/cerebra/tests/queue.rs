@@ -1,5 +1,5 @@
-//! Queued actions and dispatched workflows (ADR 0004), ported from PHP Brain's queue and
-//! `#[OnQueue]` cases in `WorkflowTest.php`, `ActionTest.php`, `TaskTest.php` and
+//! Queued actions and dispatched procedures (ADR 0004), ported from PHP Brain's queue and
+//! `#[OnQueue]` cases in `ProcedureTest.php`, `ActionTest.php`, `TaskTest.php` and
 //! `ProcessTest.php`. Chains (`$chain`) are Phase 4.
 
 #![allow(
@@ -14,7 +14,7 @@
 #[path = "common/database.rs"]
 mod database;
 
-use cerebra::events::{ActionError, ActionProcessed, ActionProcessing, ActionQueued, ActionSkipped, WorkflowError};
+use cerebra::events::{ActionError, ActionProcessed, ActionProcessing, ActionQueued, ActionSkipped, ProcedureError};
 use cerebra::prelude::*;
 use cerebra::{CerebraServiceProvider, Error, SensitiveString, StepKind};
 use laravel::container::Inject;
@@ -130,10 +130,10 @@ pub async fn explode(_order: &mut Order) -> laravel::Result<()> {
     Err(laravel::abort_with(500, "boom"))
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Notify;
 
-impl Workflow for Notify {
+impl Procedure for Notify {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -141,10 +141,10 @@ impl Workflow for Notify {
     }
 }
 
-#[cerebra::workflow(queue = "strava")]
+#[cerebra::procedure(queue = "strava")]
 pub struct OnQueue;
 
-impl Workflow for OnQueue {
+impl Procedure for OnQueue {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -152,10 +152,10 @@ impl Workflow for OnQueue {
     }
 }
 
-#[cerebra::workflow(queue = "workflow-queue")]
+#[cerebra::procedure(queue = "procedure-queue")]
 pub struct Override;
 
-impl Workflow for Override {
+impl Procedure for Override {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -163,10 +163,10 @@ impl Workflow for Override {
     }
 }
 
-#[cerebra::workflow(queue = "strava")]
+#[cerebra::procedure(queue = "strava")]
 pub struct OnQueueSync;
 
-impl Workflow for OnQueueSync {
+impl Procedure for OnQueueSync {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -174,10 +174,10 @@ impl Workflow for OnQueueSync {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Inner;
 
-impl Workflow for Inner {
+impl Procedure for Inner {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -185,10 +185,10 @@ impl Workflow for Inner {
     }
 }
 
-#[cerebra::workflow(queue = "outer")]
+#[cerebra::procedure(queue = "outer")]
 pub struct Outer;
 
-impl Workflow for Outer {
+impl Procedure for Outer {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -196,10 +196,10 @@ impl Workflow for Outer {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Conditional;
 
-impl Workflow for Conditional {
+impl Procedure for Conditional {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -207,10 +207,10 @@ impl Workflow for Conditional {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Rollback;
 
-impl Workflow for Rollback {
+impl Procedure for Rollback {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -218,10 +218,10 @@ impl Workflow for Rollback {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Failing;
 
-impl Workflow for Failing {
+impl Procedure for Failing {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -229,10 +229,10 @@ impl Workflow for Failing {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Flaky;
 
-impl Workflow for Flaky {
+impl Procedure for Flaky {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -240,10 +240,10 @@ impl Workflow for Flaky {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct MailIt;
 
-impl Workflow for MailIt {
+impl Procedure for MailIt {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -251,10 +251,10 @@ impl Workflow for MailIt {
     }
 }
 
-#[cerebra::workflow(queued, queue = "workflows", name = "cerebra.tests.place")]
+#[cerebra::procedure(queued, queue = "procedures", name = "cerebra.tests.place")]
 pub struct Place;
 
-impl Workflow for Place {
+impl Procedure for Place {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -262,10 +262,10 @@ impl Workflow for Place {
     }
 }
 
-#[cerebra::workflow(queued)]
+#[cerebra::procedure(queued)]
 pub struct Explodes;
 
-impl Workflow for Explodes {
+impl Procedure for Explodes {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -281,10 +281,10 @@ pub async fn leak(order: &Order) -> laravel::Result<()> {
     Err(laravel::abort_with(500, format!("leaked {}", order.token.expose())))
 }
 
-#[cerebra::workflow(queued)]
+#[cerebra::procedure(queued)]
 pub struct Leaky;
 
-impl Workflow for Leaky {
+impl Procedure for Leaky {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -328,10 +328,10 @@ impl cerebra::Payload for Revalidated {
     }
 }
 
-#[cerebra::workflow(queued)]
+#[cerebra::procedure(queued)]
 pub struct Revalidate;
 
-impl Workflow for Revalidate {
+impl Procedure for Revalidate {
     type Payload = Revalidated;
 
     fn steps() -> Steps<Revalidated> {
@@ -365,10 +365,10 @@ pub async fn strict(_payload: &Strict) {}
 
 /// The first queued job fails when it runs (inline, on the `sync` connection); the second must
 /// still be pushed and run.
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct TwoQueued;
 
-impl Workflow for TwoQueued {
+impl Procedure for TwoQueued {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -387,10 +387,10 @@ pub async fn nothing_sent_yet(_order: &mut Order) -> laravel::Result<()> {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct QueueThenPeek;
 
-impl Workflow for QueueThenPeek {
+impl Procedure for QueueThenPeek {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -433,7 +433,7 @@ fn app() -> Application {
         .create()
 }
 
-/// A real SQLite file (counter-named, deleted with the application) and the `database` queue: workflow
+/// A real SQLite file (counter-named, deleted with the application) and the `database` queue: procedure
 /// transactions are real root transactions, and `queue:work` runs a real worker.
 fn real() -> Application {
     database::on_a_file(base().with_env("QUEUE_CONNECTION", "database"), "queue").create()
@@ -441,7 +441,7 @@ fn real() -> Application {
 
 // ------------------------------------------------------------------ dispatching (queue fake)
 
-/// WorkflowTest / ProcessTest "queued actions are dispatched separately".
+/// ProcedureTest / ProcessTest "queued actions are dispatched separately".
 #[laravel::test(app = app)]
 async fn queued_actions_are_dispatched_separately(_app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
@@ -452,28 +452,28 @@ async fn queued_actions_are_dispatched_separately(_app: Application) -> laravel:
     Ok(())
 }
 
-/// "should dispatch queued actions to the workflow queue when #[OnQueue] is set on workflow"
+/// "should dispatch queued actions to the procedure queue when #[OnQueue] is set on procedure"
 /// (and the Process variant).
 #[laravel::test(app = app)]
-async fn the_workflow_queue_is_the_fallback(_app: Application) -> laravel::Result<()> {
+async fn the_procedure_queue_is_the_fallback(_app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     OnQueue::run(order()).await?;
     queue.assert_pushed_where::<notify::Job>(|job| job.queue() == "strava");
     Ok(())
 }
 
-/// "should let action #[OnQueue] override workflow #[OnQueue]" (and the Task variant).
+/// "should let action #[OnQueue] override procedure #[OnQueue]" (and the Task variant).
 #[laravel::test(app = app)]
-async fn an_action_queue_overrides_the_workflow_queue(_app: Application) -> laravel::Result<()> {
+async fn an_action_queue_overrides_the_procedure_queue(_app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     Override::run(order()).await?;
     queue.assert_pushed_where::<send_receipt::Job>(|job| job.queue() == "mail");
     Ok(())
 }
 
-/// "should not affect non-queued actions when #[OnQueue] is set on workflow".
+/// "should not affect non-queued actions when #[OnQueue] is set on procedure".
 #[laravel::test(app = app)]
-async fn the_workflow_queue_does_not_affect_sync_actions(_app: Application) -> laravel::Result<()> {
+async fn the_procedure_queue_does_not_affect_sync_actions(_app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     OnQueueSync::run(order()).await?;
     queue.assert_nothing_pushed();
@@ -481,10 +481,10 @@ async fn the_workflow_queue_does_not_affect_sync_actions(_app: Application) -> l
     Ok(())
 }
 
-/// Brain resolves the queue of the workflow running the action, so a nested workflow without
+/// Brain resolves the queue of the procedure running the action, so a nested procedure without
 /// a queue uses the connection's default, not its parent's.
 #[laravel::test(app = app)]
-async fn a_nested_workflow_uses_its_own_queue(_app: Application) -> laravel::Result<()> {
+async fn a_nested_procedure_uses_its_own_queue(_app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     Outer::run(order()).await?;
     queue.assert_pushed_where::<notify::Job>(|job| job.queue() == "default");
@@ -515,8 +515,8 @@ async fn a_standalone_dispatch_uses_the_action_queue(_app: Application) -> larav
     Ok(())
 }
 
-/// ActionTest "should be possible to have a conditional run inside a workflow" and "should be
-/// able to conditionally run outside a workflow": `run_if` is checked before dispatch.
+/// ActionTest "should be possible to have a conditional run inside a procedure" and "should be
+/// able to conditionally run outside a procedure": `run_if` is checked before dispatch.
 #[laravel::test(app = app)]
 async fn run_if_is_checked_before_dispatch(_app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
@@ -569,7 +569,7 @@ async fn the_job_carries_the_payload_and_the_run(_app: Application) -> laravel::
             && job
                 .run
                 .as_ref()
-                .is_some_and(|run| run.run_id == run_id && run.workflow == Notify::NAME)
+                .is_some_and(|run| run.run_id == run_id && run.procedure == Notify::NAME)
     });
     Ok(())
 }
@@ -590,7 +590,7 @@ async fn queued_actions_emit_their_events_when_they_run(_app: Application) -> la
     assert_eq!((queued.len(), processing.len(), processed.len()), (1, 1, 1));
     assert_eq!(queued[0].queue, None);
     assert_eq!(queued[0].payload["token"], cerebra::REDACTED);
-    for event in [&processing[0].workflow, &processed[0].workflow] {
+    for event in [&processing[0].procedure, &processed[0].procedure] {
         assert_eq!(event.as_deref(), Some(Notify::NAME));
     }
     assert_eq!(processing[0].run_id, queued[0].run_id);
@@ -618,21 +618,21 @@ async fn a_failing_queued_action_hands_laravel_a_redacted_error(app: Application
     .assert_failed();
     let errors = events.dispatched::<ActionError>();
     assert_eq!(errors[0].message, "token [redacted] was rejected");
-    assert_eq!(errors[0].workflow, None);
+    assert_eq!(errors[0].procedure, None);
 }
 
-/// `Workflow::dispatch` sends the whole workflow as one job, on the workflow's queue.
+/// `Procedure::dispatch` sends the whole procedure as one job, on the procedure's queue.
 #[laravel::test(app = app)]
-async fn a_workflow_is_dispatched_as_one_job(_app: Application) -> laravel::Result<()> {
+async fn a_procedure_is_dispatched_as_one_job(_app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     Place::dispatch(order()).await?;
-    queue.assert_pushed_where::<PlaceJob>(|job| job.queue() == "workflows" && job.payload.token.expose() == SECRET);
+    queue.assert_pushed_where::<PlaceJob>(|job| job.queue() == "procedures" && job.payload.token.expose() == SECRET);
     assert_eq!(PlaceJob::NAME, "cerebra.tests.place");
     assert_eq!(deliveries().await?, [] as [&str; 0]);
     Ok(())
 }
 
-/// Run by the `sync` connection: the dispatched workflow runs its steps, and its own queued
+/// Run by the `sync` connection: the dispatched procedure runs its steps, and its own queued
 /// action goes to the queue.
 #[laravel::test(app = app)]
 async fn a_dispatched_workflow_runs_like_run(_app: Application) -> laravel::Result<()> {
@@ -641,21 +641,22 @@ async fn a_dispatched_workflow_runs_like_run(_app: Application) -> laravel::Resu
     Ok(())
 }
 
-/// A dispatched workflow that fails hands Laravel a redacted error.
+/// A dispatched procedure that fails hands Laravel a redacted error.
 #[laravel::test(app = app)]
-async fn a_failing_dispatched_workflow_is_redacted(app: Application) {
+async fn a_failing_dispatched_procedure_is_redacted(app: Application) {
     let events = event::fake();
     app.job(ExplodesJob {
         payload: cerebra::Stored(order()),
     })
     .await
     .assert_failed();
-    events
-        .assert_dispatched_where::<WorkflowError>(|event| event.workflow == Explodes::NAME && event.message == "boom");
+    events.assert_dispatched_where::<ProcedureError>(|event| {
+        event.procedure == Explodes::NAME && event.message == "boom"
+    });
 }
 
 #[laravel::test]
-fn queued_actions_and_workflows_are_registered() {
+fn queued_actions_and_procedures_are_registered() {
     let actions = cerebra::registry::actions();
     let find = |path: &str| actions.iter().find(|info| info.path == path).expect("registered");
     let receipt = find(send_receipt::NAME).queued.expect("queued");
@@ -669,16 +670,16 @@ fn queued_actions_and_workflows_are_registered() {
     );
     assert!(find(record::NAME).queued.is_none());
 
-    let workflows = cerebra::registry::workflows();
-    let place = workflows
+    let procedures = cerebra::registry::procedures();
+    let place = procedures
         .iter()
         .find(|info| info.path == Place::NAME)
         .expect("registered");
     assert_eq!(
         (place.queue, place.job),
-        (Some("workflows"), Some("cerebra.tests.place"))
+        (Some("procedures"), Some("cerebra.tests.place"))
     );
-    let notify = workflows
+    let notify = procedures
         .iter()
         .find(|info| info.path == Notify::NAME)
         .expect("registered");
@@ -692,7 +693,7 @@ async fn migrate(app: &Application) {
     app.command("migrate").await.assert_successful();
 }
 
-/// Inside the workflow's transaction a queued action goes out only when it commits: on a real
+/// Inside the procedure's transaction a queued action goes out only when it commits: on a real
 /// root transaction, a rollback leaves no job, and a commit leaves one.
 #[laravel::test(app = real)]
 async fn queued_actions_are_sent_only_after_commit(app: Application) -> laravel::Result<()> {
@@ -751,13 +752,13 @@ async fn a_failed_job_row_holds_no_secret(app: Application) -> laravel::Result<(
     Ok(())
 }
 
-/// End to end: `Workflow::dispatch`, then a worker runs the workflow, then the action it queued.
+/// End to end: `Procedure::dispatch`, then a worker runs the procedure, then the action it queued.
 #[laravel::test(app = real)]
-async fn a_worker_runs_a_dispatched_workflow(app: Application) -> laravel::Result<()> {
+async fn a_worker_runs_a_dispatched_procedure(app: Application) -> laravel::Result<()> {
     migrate(&app).await;
     Place::dispatch(order()).await?;
     assert_eq!(count("jobs").await?, 1);
-    app.command("queue:work --queue=workflows,default --stop-when-empty")
+    app.command("queue:work --queue=procedures,default --stop-when-empty")
         .await
         .assert_successful();
     assert_eq!(deliveries().await?, ["sync", "notify"]);
@@ -888,7 +889,7 @@ async fn one_failing_queued_job_does_not_discard_the_others(_app: Application) -
     events.assert_dispatched_times::<ActionQueued>(2);
     events.assert_dispatched_where::<ActionProcessed>(|event| event.action == notify::NAME);
     assert_eq!(deliveries().await?, ["notify"]);
-    events.assert_dispatched_where::<WorkflowError>(|event| event.committed);
+    events.assert_dispatched_where::<ProcedureError>(|event| event.committed);
     Ok(())
 }
 
@@ -902,9 +903,9 @@ async fn nothing_is_sent_before_commit(app: Application) -> laravel::Result<()> 
     Ok(())
 }
 
-/// Minor: a dispatched workflow whose step quotes the token hands Laravel the error redacted.
+/// Minor: a dispatched procedure whose step quotes the token hands Laravel the error redacted.
 #[laravel::test(app = app)]
-async fn a_dispatched_workflow_hands_laravel_a_redacted_error(app: Application) {
+async fn a_dispatched_procedure_hands_laravel_a_redacted_error(app: Application) {
     let result = app
         .job(LeakyJob {
             payload: cerebra::Stored(order()),
@@ -956,10 +957,10 @@ pub async fn archive(order: &Order) -> laravel::Result<()> {
     deliver("archive", order).await
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Archive;
 
-impl Workflow for Archive {
+impl Procedure for Archive {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -1042,7 +1043,7 @@ fn retry_for_and_max_errors_are_job_options() {
     assert_eq!((plain.max_errors, plain.retry_for), (None, None));
 }
 
-/// `connection` applies to every dispatch: standalone and from a workflow; `ActionQueued` says
+/// `connection` applies to every dispatch: standalone and from a procedure; `ActionQueued` says
 /// where the job went.
 #[laravel::test(app = app)]
 async fn the_action_connection_applies_to_every_dispatch(_app: Application) -> laravel::Result<()> {
@@ -1421,10 +1422,10 @@ pub async fn decline_card(order: &mut Order) -> laravel::Result<()> {
     )))
 }
 
-#[cerebra::workflow(queued)]
+#[cerebra::procedure(queued)]
 pub struct Declining;
 
-impl Workflow for Declining {
+impl Procedure for Declining {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -1432,10 +1433,10 @@ impl Workflow for Declining {
     }
 }
 
-/// Review m1: a dispatched workflow's failure is classified before it is redacted: it is
+/// Review m1: a dispatched procedure's failure is classified before it is redacted: it is
 /// `fatal`, and names the action's own error type.
 #[laravel::test(app = app)]
-async fn a_dispatched_workflow_keeps_fatal_and_the_type(app: Application) {
+async fn a_dispatched_procedure_keeps_fatal_and_the_type(app: Application) {
     let result = app
         .job(DecliningJob {
             payload: cerebra::Stored(order()),
@@ -1448,7 +1449,7 @@ async fn a_dispatched_workflow_keeps_fatal_and_the_type(app: Application) {
     assert_eq!(failure.status, 402);
     assert_eq!(failure.message, "card [redacted] declined");
 
-    // An invalid payload fails the job before the workflow runs, typed too.
+    // An invalid payload fails the job before the procedure runs, typed too.
     let result = app
         .job(DecliningJob {
             payload: cerebra::Stored(Order {

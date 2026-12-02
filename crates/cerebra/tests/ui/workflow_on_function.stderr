@@ -1,5 +1,0 @@
-error: `#[cerebra::workflow]` goes on a struct, such as `pub struct RegisterUserWorkflow;`
- --> tests/ui/workflow_on_function.rs:2:1
-  |
-2 | pub fn checkout() {}
-  | ^^^^^^^^^^^^^^^^^^^^

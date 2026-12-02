@@ -1,6 +1,6 @@
-//! Cerebra: workflows, actions and queries for [Laravel Rust](https://laravel.com/rust/).
+//! Cerebra: procedures, actions and queries for [Laravel Rust](https://laravel.com/rust/).
 //!
-//! A port of the PHP package Brain. A **workflow** runs **actions** in order on one typed
+//! A port of the PHP package Brain. A **procedure** runs **actions** in order on one typed
 //! payload, inside a database transaction; a **query** reads data. Design notes are in
 //! `docs/adr/`, the roadmap in `PLAN.md`.
 //!
@@ -29,10 +29,10 @@
 //!     Ok(Flow::Continue)
 //! }
 //!
-//! #[cerebra::workflow]
-//! pub struct RegisterUserWorkflow;
+//! #[cerebra::procedure]
+//! pub struct RegisterUserProcedure;
 //!
-//! impl Workflow for RegisterUserWorkflow {
+//! impl Procedure for RegisterUserProcedure {
 //!     type Payload = RegisterUser;
 //!
 //!     fn steps() -> Steps<RegisterUser> {
@@ -46,7 +46,7 @@
 //!     password: "correct horse".into(),
 //!     user_id: None,
 //! };
-//! let payload = RegisterUserWorkflow::run(payload).await?;
+//! let payload = RegisterUserProcedure::run(payload).await?;
 //! # Ok(())
 //! # }
 //! # fn main() {}
@@ -76,6 +76,7 @@ mod failure;
 mod flow;
 pub mod listeners;
 mod payload;
+mod procedure;
 mod provider;
 pub mod registry;
 mod resolve;
@@ -85,9 +86,8 @@ mod runner;
 mod search;
 mod sensitive;
 mod step;
-mod workflow;
 
-pub use cerebra_macros::{Payload, action, query, workflow};
+pub use cerebra_macros::{Payload, action, procedure, query};
 pub use config::CerebraConfig;
 pub use dispatch::DispatchOptions;
 pub use error::Error;
@@ -95,17 +95,17 @@ pub use failure::{JobFailure, fatal, retry_after};
 pub use flow::{Flow, IntoFlow};
 pub use laravel::queue::JobId;
 pub use payload::Payload;
+pub use procedure::Procedure;
 pub use provider::CerebraServiceProvider;
 pub use resolve::Resolve;
 pub use run::{CurrentRun, current_run};
 pub use sensitive::{REDACTED, Redacted, Sensitive, SensitiveString, Stored, WITHHELD, redact};
 pub use step::{BoxFuture, Call, Step, StepKind, Steps};
-pub use workflow::Workflow;
 
 /// The types most Cerebra code needs. Attributes stay path-qualified
 /// (`#[cerebra::action]`), so nothing here clashes with `laravel::prelude`.
 pub mod prelude {
-    pub use crate::{Flow, Payload, Sensitive, SensitiveString, Step, Steps, Workflow, steps};
+    pub use crate::{Flow, Payload, Procedure, Sensitive, SensitiveString, Step, Steps, steps};
 }
 
 /// Used by the macros' output. Not part of the public API.
@@ -116,22 +116,22 @@ pub mod __private {
 
     pub use crate::IntoFlow;
     pub use crate::Resolve;
+    pub use crate::procedure::Named;
     pub use crate::registry::__steps as steps;
     pub use crate::sensitive::{Collect, Nested, NestedPayload, NotNested, Secrets, snapshot};
-    pub use crate::workflow::Named;
 
-    /// `W` as a step of another workflow.
-    pub fn nested<W: crate::Workflow>(payload: &mut W::Payload) -> crate::BoxFuture<'_, laravel::Result<crate::Flow>> {
+    /// `W` as a step of another procedure.
+    pub fn nested<W: crate::Procedure>(payload: &mut W::Payload) -> crate::BoxFuture<'_, laravel::Result<crate::Flow>> {
         crate::runner::nested::<W>(payload)
     }
 
-    /// Run `W` now. See `Workflow`.
+    /// Run `W` now. See `Procedure`.
     ///
     /// # Errors
     ///
     /// See the generated `run` function.
-    pub async fn run_workflow<W: crate::Workflow>(payload: W::Payload) -> laravel::Result<W::Payload> {
-        crate::runner::run_workflow::<W>(payload).await
+    pub async fn run_procedure<W: crate::Procedure>(payload: W::Payload) -> laravel::Result<W::Payload> {
+        crate::runner::run_procedure::<W>(payload).await
     }
 
     /// Run one action on its own.
@@ -173,7 +173,7 @@ pub mod __private {
     }
 
     /// A queued action's dispatch options, from its attribute: `connection`, its own `queue`
-    /// or else the running workflow's, and `delay`.
+    /// or else the running procedure's, and `delay`.
     pub fn dispatch_defaults(
         connection: Option<&'static str>,
         queue: Option<&'static str>,
@@ -263,29 +263,29 @@ pub mod __private {
             .map_err(|error| crate::runner::redacted(&error, &secrets))
     }
 
-    /// Validate and queue a whole workflow.
+    /// Validate and queue a whole procedure.
     ///
     /// # Errors
     ///
     /// `InvalidPayload`, or the queue's error.
-    pub async fn dispatch_workflow<W, F, Sent>(payload: W::Payload, send: F) -> laravel::Result<JobId>
+    pub async fn dispatch_procedure<W, F, Sent>(payload: W::Payload, send: F) -> laravel::Result<JobId>
     where
-        W: crate::Workflow,
+        W: crate::Procedure,
         F: FnOnce(W::Payload) -> Sent,
         Sent: Future<Output = laravel::Result<JobId>>,
     {
-        crate::runner::dispatch_workflow::<W, F, Sent>(payload, send).await
+        crate::runner::dispatch_procedure::<W, F, Sent>(payload, send).await
     }
 
     pub use crate::durable::{ANNOUNCED, FAILED, FAILED_V1, FINISHED, FOLLOW_UPS, STARTED};
     pub use crate::runnable::{Decodable, NotDecodable, Probe, Sender};
 
-    /// The runner of workflow `W`, for `cerebra:run`.
-    pub fn workflow_runner<W: crate::Workflow>(
+    /// The runner of procedure `W`, for `cerebra:run`.
+    pub fn procedure_runner<W: crate::Procedure>(
         decode: fn(Value) -> laravel::Result<W::Payload>,
         dispatch: Option<(crate::registry::Dispatch, Sender<W::Payload>)>,
     ) -> crate::registry::Runner {
-        crate::runnable::workflow::<W>(decode, dispatch)
+        crate::runnable::procedure::<W>(decode, dispatch)
     }
 
     /// The runner of an action, for `cerebra:run`.
@@ -299,21 +299,21 @@ pub mod __private {
     pub use laravel::time::ZonedDateTimeArithmetic;
     pub use laravel::workflow::RunId;
 
-    /// Validate a durable workflow's payload, then start its run with `start`.
+    /// Validate a durable procedure's payload, then start its run with `start`.
     ///
     /// # Errors
     ///
     /// `InvalidPayload`, or the workflow store's error.
     pub async fn start_durable<W, F, Started, T>(payload: W::Payload, start: F) -> laravel::Result<T>
     where
-        W: crate::Workflow,
+        W: crate::Procedure,
         F: FnOnce(crate::Stored<W::Payload>) -> Started,
         Started: std::future::IntoFuture<Output = laravel::Result<T>>,
     {
         crate::durable::start::<W, F, Started, T>(payload, start).await
     }
 
-    /// Run a durable workflow's steps, from its adapter's `handle`.
+    /// Run a durable procedure's steps, from its adapter's `handle`.
     ///
     /// # Errors
     ///
@@ -323,18 +323,18 @@ pub mod __private {
         payload: W::Payload,
     ) -> laravel::Result<crate::Stored<W::Payload>>
     where
-        W: crate::Workflow,
+        W: crate::Procedure,
         W::Payload: serde::Serialize + serde::de::DeserializeOwned,
     {
         crate::durable::drive::<W>(run, payload).await
     }
 
-    /// Run a dispatched workflow in a worker.
+    /// Run a dispatched procedure in a worker.
     ///
     /// # Errors
     ///
     /// The run's error, redacted.
-    pub async fn run_dispatched<W: crate::Workflow>(
+    pub async fn run_dispatched<W: crate::Procedure>(
         payload: W::Payload,
         attempt: &laravel::queue::Attempt,
     ) -> laravel::Result<()> {

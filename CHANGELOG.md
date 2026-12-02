@@ -6,6 +6,23 @@ All notable changes to Cerebra are recorded here. The format follows
 
 ## [Unreleased]
 
+### Workflows are now procedures (ADR 0011)
+
+#### Changed
+
+- **Cerebra's workflows are procedures**, so that "workflow" means only Laravel Rust's durable
+  workflows: `cerebra::Procedure`, `#[cerebra::procedure]`, `registry::procedures()`,
+  `ProcedureInfo`, `StepKind::Procedure`, and the `ProcedureProcessing`, `ProcedureProcessed`
+  and `ProcedureError` events, whose `workflow` field is now `procedure`.
+- **A durable procedure runs on a Laravel workflow**: its generated adapter is `<Name>Workflow`
+  (it was `<Name>Durable`).
+- The tracing span is `cerebra.procedure`, and log lines read `Procedure Event: ..`.
+- The layout directory is `src/procedures/`; the generator is `make:procedure`;
+  `cerebra:show --procedures` lists procedures, labelled `PROC` (Brain's label for its
+  processes); the suffix setting is `CEREBRA_PROCEDURE_SUFFIX`, `Procedure` by default; and
+  `cerebra:run`'s history records procedure runs as `procedure:<path>`.
+- No aliases: Cerebra is unpublished.
+
 ### v2, batch 3: durable runs and payloads (ADR 0010)
 
 #### Added
@@ -22,16 +39,16 @@ All notable changes to Cerebra are recorded here. The format follows
 
 #### Changed
 
-- **Nested workflows in a durable run are flattened**: each nested action is a step of its own,
+- **Nested procedures in a durable run are flattened**: each nested action is a step of its own,
   `<nested>/<action>`, recorded, retried and keyed on its own; runs started before keep their
-  one-step layout, decided from the step list they recorded, even if the workflow changed since.
-  A nested workflow's **queued actions are now durable steps**, as the run's own queued actions
+  one-step layout, decided from the step list they recorded, even if the procedure changed since.
+  A nested procedure's **queued actions are now durable steps**, as the run's own queued actions
   are: their `queue`, `connection` and `failed` hook don't apply in a durable run, and a
   failure fails the run instead of leaving a `failed_jobs` row.
 - **`workflow:retry` gets past a failed after-commit follow-up**: it acknowledges the lost work
   (recorded by the new `cerebra:follow-ups` step) and completes the run.
 - Laravel's own `workflow::fatal` stays fatal when Cerebra redacts the error.
-- A queued action's job takes `&Attempt` in its `handle`, and a dispatched workflow's job hands
+- A queued action's job takes `&Attempt` in its `handle`, and a dispatched procedure's job hands
   Laravel a `JobFailure`.
 
 ### v2, batch 2: console and sensitive data (ADR 0009)
@@ -65,7 +82,7 @@ All notable changes to Cerebra are recorded here. The format follows
   from the payload that Laravel stores only as a keyed digest (HMAC with `APP_KEY`). An ID that
   shows a masked value is refused, and a dispatch to a `sync` connection doesn't claim the ID
   of a waiting job.
-- `delay` takes a time (`Timestamp`, `ZonedDateTime`) as well as a span; a durable workflow
+- `delay` takes a time (`Timestamp`, `ZonedDateTime`) as well as a span; a durable procedure
   sleeps until it.
 - **`<action>::dispatch_with(payload, |dispatch| ..)`** overrides one dispatch's connection,
   queue and delay (`cerebra::DispatchOptions`), after validation and `run_if`. A connection or
@@ -82,9 +99,9 @@ All notable changes to Cerebra are recorded here. The format follows
   name is now `<module>::<action>::Job`: jobs queued without `name = ".."` before the upgrade
   are orphaned, as for any moved job.
 - **`ActionQueued::queue` is an `Option<String>`**, since a dispatch can override it.
-- **`workflow:retry` announces a second failure:** the step that emits `WorkflowError` is
+- **`workflow:retry` announces a second failure:** the step that emits `ProcedureError` is
   renamed `cerebra:failure` and recorded as failed, so a retry deletes it with the failed step
-  and a new failure emits `WorkflowError` again, also for runs that failed before the rename.
+  and a new failure emits `ProcedureError` again, also for runs that failed before the rename.
 - `tries` and `max_errors` on a queued action are checked by Cerebra (a whole number of at
   least 1), so the error points at the value.
 
@@ -94,16 +111,16 @@ The first release: Brain's model, ported to Laravel Rust 0.1.4.
 
 #### Added
 
-- **Workflows, actions and queries:** `#[cerebra::workflow]`, `#[cerebra::action]`,
+- **Procedures, actions and queries:** `#[cerebra::procedure]`, `#[cerebra::action]`,
   `#[cerebra::query]` and `#[derive(cerebra::Payload)]`.
-  - A workflow runs its steps in order, on one typed payload, in one database transaction.
-  - It supports nested workflows, `run_if`, and `Flow::Cancel`.
+  - A procedure runs its steps in order, on one typed payload, in one database transaction.
+  - It supports nested procedures, `run_if`, and `Flow::Cancel`.
   - The payload is validated before the first step; an invalid one is a `422`.
   - Services are injected into actions with `Inject<T>` (ADR 0003).
-- **Lifecycle events:** `WorkflowProcessing`, `WorkflowProcessed`, `WorkflowError`,
+- **Lifecycle events:** `ProcedureProcessing`, `ProcedureProcessed`, `ProcedureError`,
   `ActionProcessing`, `ActionProcessed`, `ActionSkipped`, `ActionCancelled`, `ActionQueued`
   and `ActionError`, with redacted payload snapshots.
-  - Each run has an ID, readable with `cerebra::current_run()`, and a `cerebra.workflow`
+  - Each run has an ID, readable with `cerebra::current_run()`, and a `cerebra.procedure`
     tracing span (ADR 0003).
 - **Sensitive data:** `SensitiveString`, `Sensitive<T>`, `#[sensitive]`, `cerebra::redact`
   and `cerebra::Stored<T>`.
@@ -111,10 +128,10 @@ The first release: Brain's model, ported to Laravel Rust 0.1.4.
   - Stored payloads are encrypted value by value (ADR 0002).
 - **Queued actions** (`#[cerebra::action(queued)]`) with `queue`, `delay`, `tries`, `backoff`
   and `timeout`.
-  - Jobs are pushed after the workflow commits.
-  - Queued workflows use `#[cerebra::workflow(queued)]`.
+  - Jobs are pushed after the procedure commits.
+  - Queued procedures use `#[cerebra::procedure(queued)]`.
   - Errors handed to Laravel are redacted (ADR 0004).
-- **Durable workflows** (`#[cerebra::workflow(durable, name = "..")]`) on Laravel's workflow
+- **Durable procedures** (`#[cerebra::procedure(durable, name = "..")]`) on Laravel's workflow
   engine.
   - Each step records the payload it leaves, encrypted; replays never repeat a step or its
     events.
@@ -126,9 +143,9 @@ The first release: Brain's model, ported to Laravel Rust 0.1.4.
   - A `422` rendering of an invalid payload that matches Laravel's validation responses
     (ADR 0006).
 - **Console commands** (ADR 0007):
-  - `make:workflow`, `make:action` and `make:query`, with `--test`;
-  - `cerebra:show`, Brain's map of workflows, actions and queries;
-  - `cerebra:run`, which runs a workflow or an action interactively, with a history that
+  - `make:procedure`, `make:action` and `make:query`, with `--test`;
+  - `cerebra:show`, Brain's map of procedures, actions and queries;
+  - `cerebra:run`, which runs a procedure or an action interactively, with a history that
     never stores a sensitive value.
 - **Database driver features:** `sqlite`, `postgres` and `mysql`, for building Cerebra on its
   own (docs.rs, `cargo publish` verification). Laravel Rust 0.1.4 doesn't build with only its

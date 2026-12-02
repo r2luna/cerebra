@@ -1,7 +1,7 @@
-//! Lifecycle events, PHP Brain's `Workflows\Events\*` and `Actions\Events\*`.
+//! Lifecycle events, PHP Brain's `Procedures\Events\*` and `Actions\Events\*`.
 //!
 //! Every event is `#[event(at_dispatch)]`: listeners run as soon as the event is dispatched,
-//! even inside the workflow's database transaction, as they do in PHP. With Laravel Rust's
+//! even inside the procedure's database transaction, as they do in PHP. With Laravel Rust's
 //! default (listeners after commit), the `Error` events of a failing run would be discarded
 //! by its rollback (ADR 0001).
 //!
@@ -15,49 +15,49 @@ use uuid::Uuid;
 
 use crate::{DispatchOptions, Payload};
 
-/// A workflow started.
+/// A procedure started.
 #[derive(Debug, Clone, Event)]
 #[event(at_dispatch)]
-pub struct WorkflowProcessing {
-    /// The workflow's name.
-    pub workflow: &'static str,
+pub struct ProcedureProcessing {
+    /// The procedure's name.
+    pub procedure: &'static str,
     /// This run's ID (UUID v7).
     pub run_id: Uuid,
-    /// The run of the workflow this one is nested in, if any.
+    /// The run of the procedure this one is nested in, if any.
     pub parent_run_id: Option<Uuid>,
 }
 
-/// A workflow finished every step it ran, or was cancelled.
+/// A procedure finished every step it ran, or was cancelled.
 #[derive(Debug, Clone, Event)]
 #[event(at_dispatch)]
-pub struct WorkflowProcessed {
-    /// The workflow's name.
-    pub workflow: &'static str,
+pub struct ProcedureProcessed {
+    /// The procedure's name.
+    pub procedure: &'static str,
     /// This run's ID.
     pub run_id: Uuid,
 }
 
-/// A workflow run returned an error.
+/// A procedure run returned an error.
 ///
 /// The message is redacted with the payload's sensitive values (ADR 0002). The caller of `run`
 /// gets the original, unredacted error.
 #[derive(Debug, Clone, Event)]
 #[event(at_dispatch)]
-pub struct WorkflowError {
-    /// The workflow's name.
-    pub workflow: &'static str,
+pub struct ProcedureError {
+    /// The procedure's name.
+    pub procedure: &'static str,
     /// This run's ID.
     pub run_id: Uuid,
     /// The error's HTTP status, such as `500`.
     pub status: u16,
     /// The error's message, with the payload's sensitive values replaced by `[redacted]`.
     pub message: String,
-    /// Whether the workflow's transaction had committed before the failure.
+    /// Whether the procedure's transaction had committed before the failure.
     ///
-    /// `false`: a step or the `WorkflowProcessing` listener failed and nothing was kept. `true`:
+    /// `false`: a step or the `ProcedureProcessing` listener failed and nothing was kept. `true`:
     /// every step ran and the data stayed, but follow-up work failed — an `after_commit`
-    /// callback (the error is a `laravel::db::AfterCommitError`) or a `WorkflowProcessed`
-    /// listener. Don't retry a committed run. Inside an enclosing transaction (a parent workflow,
+    /// callback (the error is a `laravel::db::AfterCommitError`) or a `ProcedureProcessed`
+    /// listener. Don't retry a committed run. Inside an enclosing transaction (a parent procedure,
     /// or the caller's own `db::transaction`), "committed" means released into that transaction,
     /// which can still roll back.
     pub committed: bool,
@@ -69,11 +69,11 @@ macro_rules! action_events {
         #[derive(Debug, Clone, Event)]
         #[event(at_dispatch)]
         pub struct $name {
-            /// The action's or nested workflow's name.
+            /// The action's or nested procedure's name.
             pub action: &'static str,
-            /// The workflow the step runs in, or `None` for a standalone action.
-            pub workflow: Option<String>,
-            /// That workflow's run ID.
+            /// The procedure the step runs in, or `None` for a standalone action.
+            pub procedure: Option<String>,
+            /// That procedure's run ID.
             pub run_id: Option<Uuid>,
             /// The payload at that moment, with sensitive values shown as `[redacted]`.
             pub payload: Value,
@@ -85,7 +85,7 @@ macro_rules! action_events {
                 let run = crate::current_run();
                 Self {
                     action,
-                    workflow: run.as_ref().map(|run| run.workflow.clone()),
+                    procedure: run.as_ref().map(|run| run.procedure.clone()),
                     run_id: run.map(|run| run.run_id),
                     payload: payload.snapshot(),
                 }
@@ -101,13 +101,13 @@ action_events! {
     ActionProcessed,
     /// A step's `run_if` returned `false`, so it didn't run.
     ActionSkipped,
-    /// The workflow was cancelled before this step.
+    /// The procedure was cancelled before this step.
     ActionCancelled,
 }
 
 /// A queued action was handed to the queue (ADR 0004).
 ///
-/// Inside a workflow's transaction the job is sent when the transaction commits and dropped if
+/// Inside a procedure's transaction the job is sent when the transaction commits and dropped if
 /// it rolls back, so this event means "queued", not "sent". The action's `ActionProcessing`,
 /// `ActionProcessed` or `ActionError` follow when a worker runs it, as part of the same run.
 #[derive(Debug, Clone, Event)]
@@ -115,9 +115,9 @@ action_events! {
 pub struct ActionQueued {
     /// The action's name.
     pub action: &'static str,
-    /// The workflow that queued it, or `None` for `<action>::dispatch` outside a workflow.
-    pub workflow: Option<String>,
-    /// That workflow's run ID.
+    /// The procedure that queued it, or `None` for `<action>::dispatch` outside a procedure.
+    pub procedure: Option<String>,
+    /// That procedure's run ID.
     pub run_id: Option<Uuid>,
     /// The payload when it was queued, with sensitive values shown as `[redacted]`.
     pub payload: Value,
@@ -131,13 +131,13 @@ impl ActionQueued {
     pub(crate) fn at<P: Payload>(action: &'static str, payload: &P, options: &DispatchOptions) -> Self {
         let ActionSkipped {
             action,
-            workflow,
+            procedure,
             run_id,
             payload,
         } = ActionSkipped::at(action, payload);
         Self {
             action,
-            workflow,
+            procedure,
             run_id,
             payload,
             connection: options.connection().map(str::to_owned),
@@ -146,17 +146,17 @@ impl ActionQueued {
     }
 }
 
-/// An action or nested workflow failed, or one of its event listeners did.
+/// An action or nested procedure failed, or one of its event listeners did.
 ///
-/// Like [`WorkflowError`], its message is redacted with the payload's sensitive values.
+/// Like [`ProcedureError`], its message is redacted with the payload's sensitive values.
 #[derive(Debug, Clone, Event)]
 #[event(at_dispatch)]
 pub struct ActionError {
-    /// The action's or nested workflow's name.
+    /// The action's or nested procedure's name.
     pub action: &'static str,
-    /// The workflow the step runs in, or `None` for a standalone action.
-    pub workflow: Option<String>,
-    /// That workflow's run ID.
+    /// The procedure the step runs in, or `None` for a standalone action.
+    pub procedure: Option<String>,
+    /// That procedure's run ID.
     pub run_id: Option<Uuid>,
     /// The payload at the failure, with sensitive values shown as `[redacted]`.
     pub payload: Value,
@@ -175,13 +175,13 @@ impl ActionError {
     ) -> Self {
         let ActionSkipped {
             action,
-            workflow,
+            procedure,
             run_id,
             payload: snapshot,
         } = ActionSkipped::at(action, payload);
         Self {
             action,
-            workflow,
+            procedure,
             run_id,
             payload: snapshot,
             status: error.status().as_u16(),

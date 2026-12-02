@@ -1,0 +1,17 @@
+error[E0277]: `Checkout` is missing `#[cerebra::procedure]`
+ --> tests/ui/procedure_missing_attribute.rs:8:20
+  |
+8 | impl Procedure for Checkout {
+  |                    ^^^^^^^^ add `#[cerebra::procedure]` to this struct
+  |
+help: the trait `cerebra::__private::Named` is not implemented for `Checkout`
+ --> tests/ui/procedure_missing_attribute.rs:6:1
+  |
+6 | pub struct Checkout;
+  | ^^^^^^^^^^^^^^^^^^^
+  = note: the attribute names the procedure and generates its `run` and `step` functions
+note: required by a bound in `cerebra::Procedure`
+ --> src/procedure.rs
+  |
+  | pub trait Procedure: Named + 'static {
+  |                      ^^^^^ required by this bound in `Procedure`

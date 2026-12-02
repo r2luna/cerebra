@@ -7,11 +7,11 @@ pub trait Tracked {
     fn progress_mut(&mut self) -> &mut Option<String>;
 }
 
-/// One action for two workflows with different payloads (ADR 0010 D4): it is written against
+/// One action for two procedures with different payloads (ADR 0010 D4): it is written against
 /// the trait, and `payloads = [..]` lists the payload types it is expanded for.
 #[cerebra::action(payloads = [
-    crate::workflows::register_user::RegisterUserPayload,
-    crate::workflows::onboard_user::OnboardUserPayload,
+    crate::procedures::register_user::RegisterUserPayload,
+    crate::procedures::onboard_user::OnboardUserPayload,
 ])]
 #[allow(
     clippy::unused_async,

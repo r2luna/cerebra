@@ -1,4 +1,4 @@
-//! The queued welcome email is handed to the queue only once the workflow's transaction has
+//! The queued welcome email is handed to the queue only once the procedure's transaction has
 //! really committed: a SQLite file, a root transaction, the `database` queue and a real worker.
 //! The other demo tests run inside `refresh_database`'s transaction, which never commits.
 
@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use app::actions::{create_user, send_welcome_email};
+use app::procedures::register_user::RegisterUserPayload;
 use app::queries::find_user::find_user;
-use app::workflows::register_user::RegisterUserPayload;
 use cerebra::prelude::*;
 use laravel::testing::prelude::*;
 
@@ -88,10 +88,10 @@ pub async fn probe(payload: &RegisterUserPayload) -> laravel::Result<()> {
     Ok(())
 }
 
-#[cerebra::workflow(name = "demo.probed_register_user")]
+#[cerebra::procedure(name = "demo.probed_register_user")]
 pub struct ProbedRegisterUser;
 
-impl Workflow for ProbedRegisterUser {
+impl Procedure for ProbedRegisterUser {
     type Payload = RegisterUserPayload;
 
     fn steps() -> Steps<RegisterUserPayload> {

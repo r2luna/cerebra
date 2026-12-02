@@ -67,10 +67,10 @@ pub async fn charge(order: &mut Order) -> laravel::Result<()> {
     ))
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Checkout;
 
-impl Workflow for Checkout {
+impl Procedure for Checkout {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -78,10 +78,10 @@ impl Workflow for Checkout {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Inner;
 
-impl Workflow for Inner {
+impl Procedure for Inner {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -89,10 +89,10 @@ impl Workflow for Inner {
     }
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Parent;
 
-impl Workflow for Parent {
+impl Procedure for Parent {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {
@@ -188,7 +188,7 @@ async fn lifecycle_events_are_logged_only_when_enabled(_app: Application) -> lar
     assert_eq!(
         names,
         [
-            "cerebra::events::WorkflowProcessing",
+            "cerebra::events::ProcedureProcessing",
             "cerebra::events::ActionProcessing",
             "cerebra::events::ActionProcessed",
             "cerebra::events::ActionSkipped",
@@ -196,7 +196,7 @@ async fn lifecycle_events_are_logged_only_when_enabled(_app: Application) -> lar
             "cerebra::events::ActionProcessing",
             "cerebra::events::ActionProcessed",
             "cerebra::events::ActionCancelled",
-            "cerebra::events::WorkflowProcessed",
+            "cerebra::events::ProcedureProcessed",
         ]
     );
     let run_id = lines[0].field("run_id").to_owned();
@@ -204,13 +204,13 @@ async fn lifecycle_events_are_logged_only_when_enabled(_app: Application) -> lar
     for line in &lines {
         assert_eq!(line.level, tracing::Level::INFO, "{line:?}");
         assert_eq!(line.field("run_id"), run_id, "{line:?}");
-        assert_eq!(line.field("workflow"), Checkout::NAME, "{line:?}");
+        assert_eq!(line.field("procedure"), Checkout::NAME, "{line:?}");
         assert!(!line.field("timestamp").is_empty(), "{line:?}");
     }
     // Brain's message and context keys.
     assert_eq!(
         lines[0].message,
-        format!("(id: {run_id}) Workflow Event: cerebra::events::WorkflowProcessing")
+        format!("(id: {run_id}) Procedure Event: cerebra::events::ProcedureProcessing")
     );
     assert_eq!(
         lines[1].message,
@@ -225,7 +225,7 @@ async fn lifecycle_events_are_logged_only_when_enabled(_app: Application) -> lar
     assert_eq!(lines[4].field("queue"), "", "the connection's default queue");
     assert_eq!(lines[7].field("action"), charge::NAME, "the next action was cancelled");
 
-    // A failing run: `ActionError` and `WorkflowError` at `error`, redacted.
+    // A failing run: `ActionError` and `ProcedureError` at `error`, redacted.
     capture.clear();
     assert!(Checkout::run(order(false)).await.is_err());
     let errors: Vec<Logged> = capture
@@ -237,7 +237,7 @@ async fn lifecycle_events_are_logged_only_when_enabled(_app: Application) -> lar
     assert_eq!(event_name(&errors[0]), "cerebra::events::ActionError");
     assert_eq!(errors[0].field("error"), "card [redacted] declined");
     assert_eq!(errors[0].field("status"), "402");
-    assert_eq!(event_name(&errors[1]), "cerebra::events::WorkflowError");
+    assert_eq!(event_name(&errors[1]), "cerebra::events::ProcedureError");
     assert_eq!(errors[1].field("committed"), "false");
     assert_eq!(errors[1].field("error"), "card [redacted] declined");
     assert_eq!(errors[1].field("status"), "402");
@@ -250,7 +250,7 @@ async fn lifecycle_events_are_logged_only_when_enabled(_app: Application) -> lar
         lines[0].message,
         "(id: ) Action Event: cerebra::events::ActionProcessing"
     );
-    assert_eq!(lines[0].field("workflow"), "");
+    assert_eq!(lines[0].field("procedure"), "");
 
     // A nested run names its parent run.
     capture.clear();
@@ -258,10 +258,13 @@ async fn lifecycle_events_are_logged_only_when_enabled(_app: Application) -> lar
     let lines = capture.cerebra();
     let parent = lines
         .iter()
-        .find(|line| line.field("workflow") == Parent::NAME)
+        .find(|line| line.field("procedure") == Parent::NAME)
         .unwrap();
-    let nested = lines.iter().find(|line| line.field("workflow") == Inner::NAME).unwrap();
-    assert_eq!(event_name(nested), "cerebra::events::WorkflowProcessing");
+    let nested = lines
+        .iter()
+        .find(|line| line.field("procedure") == Inner::NAME)
+        .unwrap();
+    assert_eq!(event_name(nested), "cerebra::events::ProcedureProcessing");
     assert_eq!(nested.field("parent_run_id"), parent.field("run_id"));
     assert_eq!(parent.field("parent_run_id"), "");
 

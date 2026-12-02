@@ -18,7 +18,7 @@ pub enum Error {
     #[non_exhaustive]
     #[error("the payload for `{target}` is invalid: {errors}")]
     InvalidPayload {
-        /// The workflow or action that rejected the payload.
+        /// The procedure or action that rejected the payload.
         target: &'static str,
         /// The failed rules, by field.
         errors: InvalidInput,

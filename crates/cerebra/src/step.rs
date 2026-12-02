@@ -12,38 +12,38 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// The type-erased call behind a step.
 pub type Call<P> = for<'a> fn(&'a mut P) -> BoxFuture<'a, laravel::Result<Flow>>;
 
-/// A step list, as [`Workflow::steps`](crate::Workflow::steps) returns it.
+/// A step list, as [`Procedure::steps`](crate::Procedure::steps) returns it.
 pub type Steps<P> = Vec<Step<P>>;
 
-/// Whether a step is an action or a nested workflow.
+/// Whether a step is an action or a nested procedure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
     /// A `#[cerebra::action]` function.
     Action,
     /// A `#[cerebra::action(queued)]` function: the step queues it (ADR 0004).
     Queued,
-    /// A `#[cerebra::workflow]` run as a step of another workflow.
-    Workflow,
+    /// A `#[cerebra::procedure]` run as a step of another procedure.
+    Procedure,
 }
 
-/// One step of a workflow: an action or a nested workflow, with an optional `run_if`.
+/// One step of a procedure: an action or a nested procedure, with an optional `run_if`.
 ///
 /// Build steps with [`steps!`](crate::steps), or with the `step()` function that
-/// `#[cerebra::action]` and `#[cerebra::workflow]` generate.
+/// `#[cerebra::action]` and `#[cerebra::procedure]` generate.
 pub struct Step<P: 'static> {
     name: &'static str,
     kind: StepKind,
     call: Call<P>,
-    /// The call a durable workflow makes: for a queued action, the action itself (ADR 0005 D5).
+    /// The call a durable procedure makes: for a queued action, the action itself (ADR 0005 D5).
     inline: Call<P>,
     run_if: Option<fn(&P) -> bool>,
     durable: Durable,
-    /// For a nested workflow: its steps and its queue, which a durable run flattens into its
+    /// For a nested procedure: its steps and its queue, which a durable run flattens into its
     /// own steps (ADR 0010 D1).
     nested: Option<Nested<P>>,
 }
 
-/// A nested workflow's steps and queue.
+/// A nested procedure's steps and queue.
 #[doc(hidden)]
 pub struct Nested<P: 'static> {
     pub(crate) steps: fn() -> Steps<P>,
@@ -58,8 +58,8 @@ impl<P> Clone for Nested<P> {
 
 impl<P> Copy for Nested<P> {}
 
-/// How a durable workflow runs a step: Laravel's retry, backoff and timeout options, and a
-/// queued action's delay (ADR 0005 D6). A plain workflow ignores them.
+/// How a durable procedure runs a step: Laravel's retry, backoff and timeout options, and a
+/// queued action's delay (ADR 0005 D6). A plain procedure ignores them.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Durable {
@@ -89,7 +89,7 @@ impl<P> Step<P> {
         }
     }
 
-    /// A nested workflow's steps and queue, for a durable run to flatten (ADR 0010 D1).
+    /// A nested procedure's steps and queue, for a durable run to flatten (ADR 0010 D1).
     #[doc(hidden)]
     #[must_use]
     pub const fn __flatten(mut self, steps: fn() -> Steps<P>, queue: Option<&'static str>) -> Self {
@@ -97,7 +97,7 @@ impl<P> Step<P> {
         self
     }
 
-    /// A queued action: `call` queues it, `inline` runs it, in a durable workflow (ADR 0005 D5).
+    /// A queued action: `call` queues it, `inline` runs it, in a durable procedure (ADR 0005 D5).
     #[doc(hidden)]
     #[must_use]
     pub const fn __queued(name: &'static str, call: Call<P>, inline: Call<P>) -> Self {
@@ -144,13 +144,13 @@ impl<P> Step<P> {
         self
     }
 
-    /// The step's name: the action's or workflow's path, such as `app::cerebra::create_user`.
+    /// The step's name: the action's or procedure's path, such as `app::cerebra::create_user`.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         self.name
     }
 
-    /// Whether the step is an action or a nested workflow.
+    /// Whether the step is an action or a nested procedure.
     #[must_use]
     pub const fn kind(&self) -> StepKind {
         self.kind
@@ -170,7 +170,7 @@ impl<P> Step<P> {
         (self.call)(payload)
     }
 
-    /// The step as a durable workflow runs it: a queued action becomes an action that runs
+    /// The step as a durable procedure runs it: a queued action becomes an action that runs
     /// in the step, with its events (ADR 0005 D5).
     pub(crate) const fn inline(self) -> Self {
         let kind = match self.kind {
@@ -211,9 +211,9 @@ impl<P> fmt::Debug for Step<P> {
     }
 }
 
-/// Build a workflow's step list from actions and nested workflows.
+/// Build a procedure's step list from actions and nested procedures.
 ///
-/// Each entry is a path to a `#[cerebra::action]` function or a `#[cerebra::workflow]`
+/// Each entry is a path to a `#[cerebra::action]` function or a `#[cerebra::procedure]`
 /// struct, optionally followed by `.run_if(predicate)`:
 ///
 /// ```no_run
@@ -225,8 +225,8 @@ impl<P> fmt::Debug for Step<P> {
 /// # #[cerebra::action] pub async fn charge_card(_: &mut RegisterUser) {}
 /// # mod billing {
 /// #     use super::*;
-/// #     #[cerebra::workflow] pub struct SendInvoices;
-/// #     impl Workflow for SendInvoices {
+/// #     #[cerebra::procedure] pub struct SendInvoices;
+/// #     impl Procedure for SendInvoices {
 /// #         type Payload = RegisterUser;
 /// #         fn steps() -> Steps<RegisterUser> { steps![] }
 /// #     }
@@ -256,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_workflow_s_steps_are_kept_with_its_step() {
+    fn a_nested_procedure_s_steps_are_kept_with_its_step() {
         let nested = Nested::<()> {
             steps: none,
             queue: Some("mail"),

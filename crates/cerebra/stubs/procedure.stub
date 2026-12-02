@@ -1,26 +1,26 @@
-//! The `CheckoutWorkflow` workflow.
+//! The `{{ struct }}` procedure.
 
 use cerebra::prelude::*;
 use serde::Serialize;
 
-/// The data the steps of [`CheckoutWorkflow`] read and write.
+/// The data the steps of [`{{ struct }}`] read and write.
 ///
 /// Add its fields with their `#[validate(..)]` rules. Type a secret `SensitiveString` and mark
 /// it `#[sensitive]`: it is then redacted everywhere and encrypted when stored.
 #[laravel::input]
 #[derive(Debug, Default, Serialize, cerebra::Payload)]
-pub struct CheckoutWorkflowPayload {}
+pub struct {{ payload }} {}
 
 /// Runs its steps in order, in one database transaction.
-#[cerebra::workflow]
-pub struct CheckoutWorkflow;
+#[cerebra::procedure]
+pub struct {{ struct }};
 
-impl Workflow for CheckoutWorkflow {
-    type Payload = CheckoutWorkflowPayload;
+impl Procedure for {{ struct }} {
+    type Payload = {{ payload }};
 
-    fn steps() -> Steps<CheckoutWorkflowPayload> {
+    fn steps() -> Steps<{{ payload }}> {
         steps![
-            // Add actions and nested workflows, in the order they run.
+            // Add actions and nested procedures, in the order they run.
         ]
     }
 }

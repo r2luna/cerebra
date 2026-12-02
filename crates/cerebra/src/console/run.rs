@@ -21,7 +21,7 @@ pub(crate) const MASK: &str = "********";
 /// How many runs the history keeps, newest first.
 const HISTORY_LIMIT: usize = 50;
 
-/// A workflow or an action that `cerebra:run` can run.
+/// A procedure or an action that `cerebra:run` can run.
 pub(crate) struct Target {
     pub(crate) path: &'static str,
     pub(crate) name: &'static str,
@@ -31,26 +31,26 @@ pub(crate) struct Target {
     pub(crate) runner: Runner,
 }
 
-/// A target's kind, which with its path identifies it: a sync workflow may be named like an
+/// A target's kind, which with its path identifies it: a sync procedure may be named like an
 /// action's path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Kind {
-    Workflow,
+    Procedure,
     Action,
 }
 
 impl Kind {
     const fn label(self) -> &'static str {
         match self {
-            Self::Workflow => "workflow",
+            Self::Procedure => "procedure",
             Self::Action => "action",
         }
     }
 
     const fn tag(self) -> &'static str {
         match self {
-            Self::Workflow => "FLOW",
+            Self::Procedure => "PROC",
             Self::Action => "ACTN",
         }
     }
@@ -110,14 +110,14 @@ fn identity(kind: Kind, path: &str) -> String {
     format!("{}:{path}", kind.label())
 }
 
-/// Every registered workflow and action whose payload deserializes, and the identities that
+/// Every registered procedure and action whose payload deserializes, and the identities that
 /// are registered twice, which can't be told apart and are left out.
 pub(crate) fn targets() -> (Vec<Target>, Vec<String>) {
-    let workflows = registry::workflows().into_iter().filter_map(|info| {
+    let procedures = registry::procedures().into_iter().filter_map(|info| {
         Some(Target {
             path: info.path,
             name: info.name,
-            kind: Kind::Workflow,
+            kind: Kind::Procedure,
             fields: (info.fields)(),
             sensitive: (info.sensitive)(),
             runner: (info.runner)()?,
@@ -133,7 +133,7 @@ pub(crate) fn targets() -> (Vec<Target>, Vec<String>) {
             runner: (info.runner)()?,
         })
     });
-    let all: Vec<Target> = workflows.chain(actions).collect();
+    let all: Vec<Target> = procedures.chain(actions).collect();
     let ids: Vec<String> = all.iter().map(Target::id).collect();
     let mut ambiguous: Vec<String> = ids
         .iter()
@@ -358,7 +358,7 @@ pub(crate) async fn run(console: &mut Console, rerun: bool) -> laravel::Result<u
         return run_again(console, &targets).await;
     }
     if targets.is_empty() {
-        console.warn("No workflows or actions found that cerebra:run can build a payload for.");
+        console.warn("No procedures or actions found that cerebra:run can build a payload for.");
         return Ok(1);
     }
     let choices: Vec<Choice<String>> = targets
@@ -830,8 +830,8 @@ mod tests {
         assert_eq!(target.sensitive_fields(), ["token", "pin"]);
         assert_eq!(target.label(), "ACTN  x");
         assert_eq!(target.id(), "action:app::x");
-        assert_eq!(identity(Kind::Workflow, "app::x"), "workflow:app::x");
-        assert_eq!(Kind::Workflow.tag(), "FLOW");
+        assert_eq!(identity(Kind::Procedure, "app::x"), "procedure:app::x");
+        assert_eq!(Kind::Procedure.tag(), "PROC");
     }
 
     #[test]

@@ -77,13 +77,13 @@ async fn an_action_runs_on_its_own(_app: Application) -> laravel::Result<()> {
     assert_eq!(greet::run(&mut payload).await?, Flow::Continue);
     assert!(payload.greeted);
     events.assert_dispatched_where::<ActionProcessing>(|event| {
-        event.action == greet::NAME && event.workflow.is_none() && event.run_id.is_none()
+        event.action == greet::NAME && event.procedure.is_none() && event.run_id.is_none()
     });
     events.assert_dispatched_times::<ActionProcessed>(1);
     Ok(())
 }
 
-/// "should add cancelWorkflow to the payload when cancelWorkflow method is called".
+/// "should add cancelProcedure to the payload when cancelProcedure method is called".
 #[laravel::test(app = common::create)]
 async fn an_action_can_ask_to_cancel(_app: Application) -> laravel::Result<()> {
     assert_eq!(stop::run(&mut person("Jane", 30)).await?, Flow::Cancel);
@@ -100,7 +100,7 @@ async fn actions_write_and_read_payload_fields(_app: Application) -> laravel::Re
     Ok(())
 }
 
-/// "should be able to conditionally run outside a workflow".
+/// "should be able to conditionally run outside a procedure".
 #[laravel::test(app = common::create)]
 async fn run_if_applies_to_standalone_actions(_app: Application) -> laravel::Result<()> {
     let events = event::fake();

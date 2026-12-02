@@ -1,9 +1,9 @@
 //! The demo application, end to end: Cerebra as an application uses it.
 
 use app::actions::{record_onboarding, send_welcome_email};
+use app::procedures::onboard_user::{OnboardUser, OnboardUserPayload, OnboardUserWorkflow};
+use app::procedures::register_user::{RegisterUser, RegisterUserPayload};
 use app::queries::find_user::find_user;
-use app::workflows::onboard_user::{OnboardUser, OnboardUserDurable, OnboardUserPayload};
-use app::workflows::register_user::{RegisterUser, RegisterUserPayload};
 use cerebra::Stored;
 use laravel::testing::prelude::*;
 
@@ -23,7 +23,7 @@ async fn welcome_emails() -> laravel::Result<Vec<String>> {
     rows.iter().map(|row| row.try_get::<String>("email")).collect()
 }
 
-/// The workflow creates the user with a hashed password, and the queued action sends the
+/// The procedure creates the user with a hashed password, and the queued action sends the
 /// welcome email once the user is committed (on the `sync` queue, right after).
 #[laravel::test]
 async fn registering_creates_the_user_and_welcomes_them(_app: Application) -> laravel::Result<()> {
@@ -57,11 +57,11 @@ async fn an_invalid_sign_up_is_rejected(_app: Application) -> laravel::Result<()
     Ok(())
 }
 
-/// The durable workflow runs its step once, recorded, and keeps its change.
+/// The durable procedure runs its step once, recorded, and keeps its change.
 #[laravel::test]
-async fn onboarding_is_a_durable_workflow(app: Application) -> laravel::Result<()> {
+async fn onboarding_is_a_durable_procedure(app: Application) -> laravel::Result<()> {
     let run = app
-        .workflow(OnboardUserDurable {
+        .workflow(OnboardUserWorkflow {
             payload: Stored(OnboardUserPayload {
                 user_id: 7,
                 onboarded: false,
@@ -102,11 +102,11 @@ async fn cerebra_show_maps_the_application(app: Application) {
     result.assert_successful();
     let output = result.output();
     for expected in [
-        "FLOW  RegisterUser",
+        "PROC  RegisterUser",
         "1. A create_user",
         "2. A track_progress",
         "3. A send_welcome_email",
-        "FLOW  OnboardUser",
+        "PROC  OnboardUser",
         "ACTN  track_progress<RegisterUserPayload>",
         "ACTN  track_progress<OnboardUserPayload>",
         "QERY  find_user",

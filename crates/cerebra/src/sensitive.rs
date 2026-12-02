@@ -311,7 +311,7 @@ fn decrypt(ciphertext: &str) -> Result<Value, String> {
 /// A payload as it is stored: every sensitive value inside becomes an encrypted, versioned
 /// envelope (`APP_KEY`, through `laravel::crypt`), everything else is plain JSON.
 ///
-/// Queued jobs and durable workflow inputs and step outputs hold their payload as `Stored<P>`
+/// Queued jobs and durable procedure inputs and step outputs hold their payload as `Stored<P>`
 /// (Phases 3 and 4); deserializing decrypts. Both directions need the application, since the
 /// key lives there. Inside a payload's own snapshot or redaction, a `Stored` field is treated
 /// as the payload it holds.

@@ -1,4 +1,4 @@
-//! Onboarding a user: a durable workflow, which resumes from its last recorded step after a
+//! Onboarding a user: a durable procedure, which resumes from its last recorded step after a
 //! restart.
 
 use cerebra::prelude::*;
@@ -19,10 +19,10 @@ pub struct OnboardUserPayload {
 }
 
 /// Records the onboarding as a step of a Laravel durable workflow.
-#[cerebra::workflow(durable, name = "demo.onboard_user")]
+#[cerebra::procedure(durable, name = "demo.onboard_user")]
 pub struct OnboardUser;
 
-impl Workflow for OnboardUser {
+impl Procedure for OnboardUser {
     type Payload = OnboardUserPayload;
 
     fn steps() -> Steps<OnboardUserPayload> {

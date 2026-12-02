@@ -1,4 +1,4 @@
-//! Tests of the `{{ struct }}` workflow.
+//! Tests of the `{{ struct }}` procedure.
 
 use laravel::testing::prelude::*;
 

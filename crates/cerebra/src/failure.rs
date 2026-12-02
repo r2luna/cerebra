@@ -32,7 +32,7 @@ pub fn fatal(error: impl Into<laravel::Error>) -> laravel::Error {
 
 /// Mark an action's error with when a durable step should be tried again, in place of its
 /// backoff: a span from now or a time. Like Laravel's `workflow::retry_after`, but the time
-/// survives Cerebra's redaction of an error that quotes a secret. Outside a durable workflow
+/// survives Cerebra's redaction of an error that quotes a secret. Outside a durable procedure
 /// the error is an ordinary one.
 pub fn retry_after(when: impl Into<Moment>, error: impl Into<laravel::Error>) -> laravel::Error {
     marked(Mark::RetryAfter(when.into()), error.into())

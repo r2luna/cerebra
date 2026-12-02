@@ -1,5 +1,5 @@
-//! Payload reuse across workflows (PLAN §7.4, ADR 0010 D4): one action written against a trait
-//! serves several workflows with different payload types, the payloads implement the trait
+//! Payload reuse across procedures (PLAN §7.4, ADR 0010 D4): one action written against a trait
+//! serves several procedures with different payload types, the payloads implement the trait
 //! with `#[payload(get = ..)]` and `#[payload(get_mut = ..)]`, and the action macro expands the
 //! concrete wrappers (steps, jobs, durable steps, registry entries) per listed payload.
 
@@ -64,10 +64,10 @@ pub async fn receipt<P: HasCard>(payload: &P) -> laravel::Result<()> {
 
 pub async fn receipt_failed<P: HasCard>(_payload: &P, _failure: &cerebra::JobFailure) {}
 
-#[cerebra::workflow]
-pub struct CheckoutWorkflow;
+#[cerebra::procedure]
+pub struct CheckoutProcedure;
 
-impl Workflow for CheckoutWorkflow {
+impl Procedure for CheckoutProcedure {
     type Payload = Checkout;
 
     fn steps() -> Steps<Checkout> {
@@ -75,10 +75,10 @@ impl Workflow for CheckoutWorkflow {
     }
 }
 
-#[cerebra::workflow(durable, name = "reuse.renew")]
-pub struct RenewWorkflow;
+#[cerebra::procedure(durable, name = "reuse.renew")]
+pub struct RenewProcedure;
 
-impl Workflow for RenewWorkflow {
+impl Procedure for RenewProcedure {
     type Payload = Renewal;
 
     fn steps() -> Steps<Renewal> {
@@ -111,18 +111,18 @@ fn the_derive_implements_the_accessors() {
     assert_eq!(payload.charge_id, Some(7));
 }
 
-/// The same action runs in two workflows with different payloads: a plain one, and a durable
+/// The same action runs in two procedures with different payloads: a plain one, and a durable
 /// one, where it is a recorded step.
 #[laravel::test(app = common::create)]
-async fn one_action_serves_two_workflows(app: Application) -> laravel::Result<()> {
+async fn one_action_serves_two_procedures(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
-    let payload = CheckoutWorkflow::run(checkout()).await?;
+    let payload = CheckoutProcedure::run(checkout()).await?;
     assert_eq!(payload.charge_id, Some(20));
     queue.assert_pushed_times::<receipt::CheckoutJob>(1);
     queue.assert_not_pushed::<receipt::RenewalJob>();
 
     let run = app
-        .workflow(RenewWorkflowDurable {
+        .workflow(RenewProcedureWorkflow {
             payload: cerebra::Stored(renewal()),
         })
         .await;

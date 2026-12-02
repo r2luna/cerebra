@@ -1,5 +1,5 @@
-//! Durable workflows: every step of a `#[cerebra::workflow(durable)]` is a step of a Laravel
-//! workflow run, recorded with the payload it left, so a resumed run replays it instead of
+//! Durable procedures: every step of a `#[cerebra::procedure(durable)]` is a step of a Laravel
+//! procedure run, recorded with the payload it left, so a resumed run replays it instead of
 //! running it again (ADR 0005).
 //!
 //! Laravel replays `handle` from the top on every advance and fails a run that awaits anything
@@ -26,23 +26,23 @@ use uuid::Uuid;
 
 use crate::dispatch::Sleep;
 use crate::events::{
-    ActionCancelled, ActionError, ActionSkipped, WorkflowError, WorkflowProcessed, WorkflowProcessing,
+    ActionCancelled, ActionError, ActionSkipped, ProcedureError, ProcedureProcessed, ProcedureProcessing,
 };
 use crate::failure::handed;
 use crate::run::{CurrentRun, keyed_step, within};
 use crate::runner::{report, run_step, validate};
 use crate::sensitive::Secrets;
 use crate::step::{BoxFuture, Durable};
-use crate::{Flow, Payload, Step, Stored, Workflow};
+use crate::{Flow, Payload, Procedure, Step, Stored};
 
-/// The step that emits `WorkflowProcessing`, before the first action.
+/// The step that emits `ProcedureProcessing`, before the first action.
 pub const STARTED: &str = "cerebra:processing";
-/// The step that emits `WorkflowProcessed`, after the last action.
+/// The step that emits `ProcedureProcessed`, after the last action.
 pub const FINISHED: &str = "cerebra:processed";
 /// The step that reports failed after-commit work, which `workflow:retry` acknowledges
 /// (ADR 0010 D3).
 pub const FOLLOW_UPS: &str = "cerebra:follow-ups";
-/// The step that emits `WorkflowError`, once a step has failed for good. It is recorded as
+/// The step that emits `ProcedureError`, once a step has failed for good. It is recorded as
 /// failed, so `workflow:retry` deletes it (ADR 0008 D4).
 pub const FAILED: &str = "cerebra:failure";
 /// The name the step had before ADR 0008, when it completed: a run that failed then keeps a
@@ -51,13 +51,13 @@ pub const FAILED: &str = "cerebra:failure";
 pub const FAILED_V1: &str = "cerebra:failed";
 /// What the `cerebra:failure` step records as its error: it fails on purpose, so that
 /// `workflow:retry` deletes it with the step that failed (ADR 0008 D4).
-pub const ANNOUNCED: &str = "the run failed and `WorkflowError` was announced; \
+pub const ANNOUNCED: &str = "the run failed and `ProcedureError` was announced; \
      this step is recorded as failed so that `workflow:retry` announces a later failure again";
 
-/// Validate the payload, then start a run of the durable workflow's adapter with `start`.
+/// Validate the payload, then start a run of the durable procedure's adapter with `start`.
 pub(crate) async fn start<W, F, Started, T>(payload: W::Payload, start: F) -> laravel::Result<T>
 where
-    W: Workflow,
+    W: Procedure,
     F: FnOnce(Stored<W::Payload>) -> Started,
     Started: std::future::IntoFuture<Output = laravel::Result<T>>,
 {
@@ -65,14 +65,14 @@ where
     start(Stored(payload)).await
 }
 
-/// Run `W` as a durable workflow, from its adapter's `handle`.
+/// Run `W` as a durable procedure, from its adapter's `handle`.
 ///
 /// Returns the final payload, which Laravel keeps encrypted as the run's output. Every error
 /// handed back is redacted with the secrets the run has seen, since Laravel stores it with
 /// the failed step and the failed run (ADR 0002 D7).
 pub(crate) async fn drive<W>(run: &Run, payload: W::Payload) -> laravel::Result<Stored<W::Payload>>
 where
-    W: Workflow,
+    W: Procedure,
     W::Payload: Serialize + DeserializeOwned,
 {
     let mut durable = Driver::new(run, W::NAME, W::QUEUE, &payload.__secrets());
@@ -85,9 +85,9 @@ where
 /// Every step, in order, each recorded with the payload it left.
 ///
 /// `cerebra:processing` records the run's step list (ADR 0008 D3). It also tells how the run
-/// was started (ADR 0010 D1): a run recorded with the flattened list runs its nested workflows'
+/// was started (ADR 0010 D1): a run recorded with the flattened list runs its nested procedures'
 /// actions as steps of its own; a run recorded with the list of an earlier version (`null`, or
-/// the list with each nested workflow as one step) keeps running them as one step each, as it
+/// the list with each nested procedure as one step) keeps running them as one step each, as it
 /// was started.
 async fn chain<P>(durable: &mut Driver<'_>, steps: &[Step<P>], payload: P) -> laravel::Result<P>
 where
@@ -95,8 +95,8 @@ where
 {
     let level = durable.top();
     let legacy = plan(steps.iter().map(Step::name));
-    // The steps that run one nested workflow each, which the flattened list replaces with that
-    // workflow's actions; a workflow nested in itself isn't flattened.
+    // The steps that run one nested procedure each, which the flattened list replaces with that
+    // procedure's actions; a procedure nested in itself isn't flattened.
     let nested: Vec<String> = steps
         .iter()
         .zip(&legacy)
@@ -118,7 +118,7 @@ where
     let flatten = flattens(list.as_deref(), &nested);
     let planned = if flatten { &flat } else { &legacy };
     stable(
-        durable.workflow,
+        durable.procedure,
         durable.run_id,
         &recorded,
         planned,
@@ -127,14 +127,14 @@ where
     run_steps(durable, &level, steps, payload, flatten).await
 }
 
-/// Whether a run flattens its nested workflows, decided by the shape of the list it recorded
-/// when it started, not by its equality with today's list, which a changed workflow would
+/// Whether a run flattens its nested procedures, decided by the shape of the list it recorded
+/// when it started, not by its equality with today's list, which a changed procedure would
 /// break (ADR 0010 D1, review M1):
 ///
 /// - no list (`null`): started before lists were recorded, so before flattening;
 /// - an entry under a nested step's name, `<nested>/..`: started flattened;
 /// - an entry that *is* a nested step's name: started before flattening, with the nested
-///   workflow as one recorded step, which must replay instead of running its actions again;
+///   procedure as one recorded step, which must replay instead of running its actions again;
 /// - neither: nothing nested was recorded, and both layouts name the steps the same.
 fn flattens(list: Option<&[String]>, nested: &[String]) -> bool {
     let Some(list) = list else {
@@ -150,8 +150,8 @@ fn flattens(list: Option<&[String]>, nested: &[String]) -> bool {
     list.iter().any(under) || !list.iter().any(|entry| nested.contains(entry))
 }
 
-/// The step names of a flattened step list: a nested workflow's actions under its step name,
-/// as `<step>/<action>`, to any depth. A workflow nested in itself isn't flattened again.
+/// The step names of a flattened step list: a nested procedure's actions under its step name,
+/// as `<step>/<action>`, to any depth. A procedure nested in itself isn't flattened again.
 fn flat_plan<P>(
     steps: &[Step<P>],
     prefix: &str,
@@ -172,7 +172,7 @@ fn flat_plan<P>(
     }
 }
 
-/// The steps of one workflow of the run, the run's own or a nested one, at `level`.
+/// The steps of one procedure of the run, the run's own or a nested one, at `level`.
 fn run_steps<'a, P>(
     durable: &'a mut Driver<'_>,
     level: &'a Level,
@@ -216,14 +216,14 @@ where
     })
 }
 
-/// A nested workflow, flattened: its events and actions as steps of the run under `name`, its
+/// A nested procedure, flattened: its events and actions as steps of the run under `name`, its
 /// own run ID (recorded by its `cerebra:processing` step, so every replay has the same one), its
 /// own queue, and a cancel that ends only its own steps (ADR 0010 D1).
 async fn nested_run<P>(
     durable: &mut Driver<'_>,
     parent: &Level,
     name: &str,
-    workflow: &'static str,
+    procedure: &'static str,
     nested: crate::step::Nested<P>,
     payload: P,
 ) -> laravel::Result<P>
@@ -231,8 +231,8 @@ where
     P: Payload + Serialize + DeserializeOwned,
 {
     let started = Uuid::now_v7();
-    let processing = WorkflowProcessing {
-        workflow,
+    let processing = ProcedureProcessing {
+        procedure,
         run_id: started,
         parent_run_id: Some(parent.run_id),
     };
@@ -246,9 +246,9 @@ where
     let recorded = announced.await?;
     let run_id = recorded.as_str().and_then(|id| id.parse().ok()).unwrap_or(started);
     let mut ancestors = parent.ancestors.clone();
-    ancestors.push(workflow);
+    ancestors.push(procedure);
     let level = Level {
-        workflow,
+        procedure,
         run_id,
         queue: nested.queue,
         prefix: name.to_owned(),
@@ -256,21 +256,21 @@ where
     };
     let finished = nested_steps(durable, &level, &(nested.steps)(), payload).await;
     if let Err(error) = &finished {
-        // A failed action, or a failed `WorkflowProcessed` after every action committed
-        // (`committed: true`, review m4): the nested workflow announces it too.
+        // A failed action, or a failed `ProcedureProcessed` after every action committed
+        // (`committed: true`, review m4): the nested procedure announces it too.
         durable.announce_failure(&level, error).await;
     }
     finished
 }
 
-/// A flattened nested workflow's actions, then its `WorkflowProcessed` step.
+/// A flattened nested procedure's actions, then its `ProcedureProcessed` step.
 async fn nested_steps<P>(durable: &mut Driver<'_>, level: &Level, steps: &[Step<P>], payload: P) -> laravel::Result<P>
 where
     P: Payload + Serialize + DeserializeOwned,
 {
     let payload = run_steps(durable, level, steps, payload, true).await?;
-    let processed = WorkflowProcessed {
-        workflow: level.workflow,
+    let processed = ProcedureProcessed {
+        procedure: level.procedure,
         run_id: level.run_id,
     };
     let name_finished = level.step(FINISHED);
@@ -340,7 +340,7 @@ fn plan(actions: impl Iterator<Item = &'static str>) -> Vec<String> {
 /// release build logs the same text as a warning and goes on, since Laravel itself treats some
 /// changes, such as an added step, as safe. A run recorded before Cerebra recorded its list
 /// (`null`) isn't checked.
-fn stable(workflow: &str, run_id: Uuid, recorded: &Value, planned: &[String], strict: bool) -> laravel::Result<()> {
+fn stable(procedure: &str, run_id: Uuid, recorded: &Value, planned: &[String], strict: bool) -> laravel::Result<()> {
     let Ok(recorded) = serde_json::from_value::<Vec<String>>(recorded.clone()) else {
         return Ok(());
     };
@@ -355,14 +355,14 @@ fn stable(workflow: &str, run_id: Uuid, recorded: &Value, planned: &[String], st
         (None, _) => format!("step {position}, `{}`, was added", planned[index]),
     };
     let message = format!(
-        "the steps of the durable workflow `{workflow}` changed while run {run_id} was in flight: {change}. \
+        "the steps of the durable procedure `{procedure}` changed while run {run_id} was in flight: {change}. \
          `steps()` must return the same list on every replay; finish or cancel the runs in flight \
          before changing it (ADR 0005 D3)"
     );
     if strict {
         return Err(laravel::Error::msg(message));
     }
-    tracing::warn!(target: crate::listeners::TARGET, workflow, run_id = %run_id, "{message}");
+    tracing::warn!(target: crate::listeners::TARGET, procedure, run_id = %run_id, "{message}");
     Ok(())
 }
 
@@ -372,7 +372,7 @@ fn restore<P: DeserializeOwned>(recorded: Value) -> laravel::Result<P> {
 }
 
 /// What a durable step records: the payload it left, encrypted, whether it cancelled the
-/// workflow, and the redacted failure of its after-commit work, if any (ADR 0005 D4).
+/// procedure, and the redacted failure of its after-commit work, if any (ADR 0005 D4).
 #[derive(Serialize, Deserialize)]
 struct Recorded {
     payload: Value,
@@ -443,7 +443,7 @@ fn exact(span: laravel::time::ZonedDateTimeArithmetic) -> Duration {
 /// One advance of a durable run. Not generic, so one copy serves every payload type.
 struct Driver<'r> {
     run: &'r Run,
-    workflow: &'static str,
+    procedure: &'static str,
     queue: Option<&'static str>,
     run_id: Uuid,
     seen: Arc<Mutex<Secrets>>,
@@ -458,7 +458,7 @@ struct Names(HashMap<String, u32>);
 
 impl Names {
     /// The name of the next step for `action` under `prefix`: `action`, or `<prefix>/<action>`
-    /// in a flattened nested workflow, then `#2`, `#3`, … for the same name further down.
+    /// in a flattened nested procedure, then `#2`, `#3`, … for the same name further down.
     fn next(&mut self, prefix: &str, action: &str) -> String {
         let name = if prefix.is_empty() {
             action.to_owned()
@@ -472,7 +472,7 @@ impl Names {
 }
 
 impl Level {
-    /// The name of this workflow's own step `name`: `name`, or `<prefix>/<name>`.
+    /// The name of this procedure's own step `name`: `name`, or `<prefix>/<name>`.
     fn step(&self, name: &str) -> String {
         if self.prefix.is_empty() {
             name.to_owned()
@@ -482,22 +482,22 @@ impl Level {
     }
 }
 
-/// One workflow of a durable run: the run's own, or a nested one it flattens (ADR 0010 D1).
+/// One procedure of a durable run: the run's own, or a nested one it flattens (ADR 0010 D1).
 struct Level {
-    workflow: &'static str,
+    procedure: &'static str,
     run_id: Uuid,
     queue: Option<&'static str>,
-    /// The step name its steps' names start with, `""` for the run's own workflow.
+    /// The step name its steps' names start with, `""` for the run's own procedure.
     prefix: String,
-    /// The nested workflows it is inside, which aren't flattened again in it.
+    /// The nested procedures it is inside, which aren't flattened again in it.
     ancestors: Vec<&'static str>,
 }
 
 impl<'r> Driver<'r> {
-    fn new(run: &'r Run, workflow: &'static str, queue: Option<&'static str>, secrets: &Secrets) -> Self {
+    fn new(run: &'r Run, procedure: &'static str, queue: Option<&'static str>, secrets: &Secrets) -> Self {
         Self {
             run,
-            workflow,
+            procedure,
             queue,
             run_id: run.id().to_string().parse().unwrap_or_default(),
             seen: Arc::new(Mutex::new(secrets.clone())),
@@ -516,14 +516,14 @@ impl<'r> Driver<'r> {
         self.names.next(prefix, action)
     }
 
-    /// The run's own workflow, as a level.
+    /// The run's own procedure, as a level.
     fn top(&self) -> Level {
         Level {
-            workflow: self.workflow,
+            procedure: self.procedure,
             run_id: self.run_id,
             queue: self.queue,
             prefix: String::new(),
-            ancestors: vec![self.workflow],
+            ancestors: vec![self.procedure],
         }
     }
 
@@ -540,7 +540,7 @@ impl<'r> Driver<'r> {
     /// when the work starts, from inside Laravel's step.
     fn scope(&self, level: &Level) -> Scope {
         Scope {
-            workflow: level.workflow,
+            procedure: level.procedure,
             run_id: level.run_id,
             queue: level.queue,
             seen: Arc::clone(&self.seen),
@@ -548,8 +548,8 @@ impl<'r> Driver<'r> {
     }
 
     fn processing(&self) -> BoxFuture<'static, laravel::Result<()>> {
-        let event = WorkflowProcessing {
-            workflow: self.workflow,
+        let event = ProcedureProcessing {
+            procedure: self.procedure,
             run_id: self.run_id,
             parent_run_id: None,
         };
@@ -569,7 +569,7 @@ impl<'r> Driver<'r> {
         self.announce_in(&self.top(), name, event, record).await
     }
 
-    /// [`announce`](Self::announce), as part of the workflow at `level`.
+    /// [`announce`](Self::announce), as part of the procedure at `level`.
     async fn announce_in(
         &self,
         level: &Level,
@@ -610,11 +610,11 @@ impl<'r> Driver<'r> {
         step.await
     }
 
-    /// Emit `WorkflowProcessed`, then fail the run if after-commit work of a step failed, as a
+    /// Emit `ProcedureProcessed`, then fail the run if after-commit work of a step failed, as a
     /// plain run does once its transaction committed (ADR 0005 D4).
     async fn finish(&self) -> laravel::Result<()> {
-        let event = WorkflowProcessed {
-            workflow: self.workflow,
+        let event = ProcedureProcessed {
+            procedure: self.procedure,
             run_id: self.run_id,
         };
         if let Err(error) = self.announce(FINISHED, Box::pin(event.dispatch()), Value::Null).await {
@@ -629,14 +629,14 @@ impl<'r> Driver<'r> {
     /// After-commit work of a step failed (ADR 0005 D4): the data is committed, but the work
     /// is lost with the process that registered it, so Cerebra can't redo it. The advance that
     /// first gets here records the `cerebra:follow-ups` step, which emits
-    /// `WorkflowError { committed: true }`, and fails the run. A later advance replays that
+    /// `ProcedureError { committed: true }`, and fails the run. A later advance replays that
     /// step from the journal instead of running it: the run, failed for this reason, was
     /// retried with `workflow:retry`, which acknowledges it, so the run completes (ADR 0010 D3).
     async fn follow_ups_failed(&self, error: laravel::Error) -> laravel::Result<()> {
         let secrets = self.secrets();
         let fresh = Arc::new(AtomicBool::new(false));
-        let event = WorkflowError {
-            workflow: self.workflow,
+        let event = ProcedureError {
+            procedure: self.procedure,
             run_id: self.run_id,
             status: error.status().as_u16(),
             message: secrets.redact(&error.to_string()),
@@ -654,7 +654,7 @@ impl<'r> Driver<'r> {
         }
         tracing::info!(
             target: crate::listeners::TARGET,
-            workflow = self.workflow,
+            procedure = self.procedure,
             run_id = %self.run_id,
             "the failed after-commit work of the run was acknowledged by `workflow:retry`"
         );
@@ -674,14 +674,14 @@ impl<'r> Driver<'r> {
         Err(laravel::Error::new(first.status, Committed(messages.join("; "))))
     }
 
-    /// The run failed: emit `WorkflowError` in a step of its own when a step failed for good,
+    /// The run failed: emit `ProcedureError` in a step of its own when a step failed for good,
     /// and return the error redacted for Laravel's failed run.
     async fn fail(&self, error: laravel::Error) -> laravel::Error {
         self.announce_failure(&self.top(), &error).await;
         handed(error, &self.secrets())
     }
 
-    /// Emit `WorkflowError` for the workflow at `level` when a step failed for good, in the
+    /// Emit `ProcedureError` for the procedure at `level` when a step failed for good, in the
     /// step `<prefix>/cerebra:failure`, which is recorded as failed so that `workflow:retry`
     /// announces a later failure again (ADR 0008 D4).
     async fn announce_failure(&self, level: &Level, error: &laravel::Error) {
@@ -689,12 +689,12 @@ impl<'r> Driver<'r> {
             return;
         };
         let secrets = self.secrets();
-        let event = WorkflowError {
-            workflow: level.workflow,
+        let event = ProcedureError {
+            procedure: level.procedure,
             run_id: level.run_id,
             status: error.status().as_u16(),
             message: secrets.redact(&error.to_string()),
-            // Every action of this workflow committed when the step that failed is its own
+            // Every action of this procedure committed when the step that failed is its own
             // `cerebra:processed` (review m4).
             committed: failed_step == level.step(FINISHED),
         };
@@ -713,7 +713,7 @@ impl<'r> Driver<'r> {
 
 /// The context of one step's work.
 struct Scope {
-    workflow: &'static str,
+    procedure: &'static str,
     run_id: Uuid,
     queue: Option<&'static str>,
     seen: Arc<Mutex<Secrets>>,
@@ -725,7 +725,7 @@ impl Scope {
         Box::pin(async move {
             let key = laravel::workflow::current_step().key().to_owned();
             let run = CurrentRun {
-                workflow: self.workflow.to_owned(),
+                procedure: self.procedure.to_owned(),
                 run_id: self.run_id,
                 step_key: Some(key.clone()),
             };
@@ -734,7 +734,7 @@ impl Scope {
     }
 }
 
-/// An action's try as its step records it: whether it cancelled the workflow and whether its
+/// An action's try as its step records it: whether it cancelled the procedure and whether its
 /// after-commit work failed, or its error (or its panic, or its timeout) redacted for
 /// Laravel's step record.
 fn settled(tried: Tried, secrets: &Secrets) -> laravel::Result<Settled> {
@@ -819,17 +819,17 @@ mod tests {
         ]
     }
 
-    /// A workflow nested in itself, as `steps![Looping]` would be.
+    /// A procedure nested in itself, as `steps![Looping]` would be.
     fn looping() -> crate::Steps<()> {
-        vec![Step::__new("loop", crate::StepKind::Workflow, noop).__flatten(looping, None)]
+        vec![Step::__new("loop", crate::StepKind::Procedure, noop).__flatten(looping, None)]
     }
 
     #[test]
-    fn nested_workflows_are_flattened_under_their_step_names() {
+    fn nested_procedures_are_flattened_under_their_step_names() {
         let outer = vec![
             Step::__new("a", crate::StepKind::Action, noop),
-            Step::__new("inner", crate::StepKind::Workflow, noop).__flatten(inner, None),
-            Step::__new("inner", crate::StepKind::Workflow, noop).__flatten(inner, None),
+            Step::__new("inner", crate::StepKind::Procedure, noop).__flatten(inner, None),
+            Step::__new("inner", crate::StepKind::Procedure, noop).__flatten(inner, None),
         ];
         let mut flat = Vec::new();
         flat_plan(&outer, "", &mut Names::default(), &mut Vec::new(), &mut flat);
@@ -838,11 +838,11 @@ mod tests {
         assert_eq!(legacy, ["a", "inner", "inner#2"]);
 
         drop(noop(&mut ()));
-        // Review m2: the plan starts inside the run's own workflow, as the run does, so the
-        // workflow `loop` nested in itself is one step, as it runs.
+        // Review m2: the plan starts inside the run's own procedure, as the run does, so the
+        // procedure `loop` nested in itself is one step, as it runs.
         let mut looped = Vec::new();
         flat_plan(&looping(), "", &mut Names::default(), &mut vec!["loop"], &mut looped);
-        assert_eq!(looped, ["loop"], "a workflow isn't flattened inside itself");
+        assert_eq!(looped, ["loop"], "a procedure isn't flattened inside itself");
 
         let nested = ["inner".to_owned(), "inner#2".to_owned()];
         let flattens = |list: &[&str]| {
@@ -854,7 +854,7 @@ mod tests {
             "started flattened"
         );
         assert!(!flattens(&["a", "inner", "inner#2"]), "started before flattening");
-        // Review M1: an old run whose workflow changed since keeps its layout.
+        // Review M1: an old run whose procedure changed since keeps its layout.
         assert!(!flattens(&["inner"]), "an old run, a step appended since");
         assert!(!flattens(&["x", "inner#2", "y"]), "an old run, steps changed around it");
         assert!(flattens(&["inner/a", "removed"]), "a flattened run that changed");

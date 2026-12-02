@@ -1,0 +1,5 @@
+error: a durable procedure needs a stable name, such as `#[cerebra::procedure(durable, name = "users.register")]`: Laravel finds a run's workflow by name, so a run in flight would be lost if the type moved
+ --> tests/ui/procedure_durable_without_name.rs:7:22
+  |
+7 | #[cerebra::procedure(durable)]
+  |                      ^^^^^^^

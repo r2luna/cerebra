@@ -27,10 +27,10 @@ pub struct RegisterUserPayload {
 }
 
 /// Creates the user, then queues the welcome email, which is sent once the user is committed.
-#[cerebra::workflow(name = "demo.register_user")]
+#[cerebra::procedure(name = "demo.register_user")]
 pub struct RegisterUser;
 
-impl Workflow for RegisterUser {
+impl Procedure for RegisterUser {
     type Payload = RegisterUserPayload;
 
     fn steps() -> Steps<RegisterUserPayload> {

@@ -7,7 +7,7 @@ The goal is **not** a line-by-line translation. PHP Brain leans on runtime
 reflection, docblocks, magic `__get`/`__set` and dynamic payload objects. None
 of that exists in Rust, and Laravel Rust solves the same problems with
 attributes, typed structs, discovery and the container. The port keeps Brain's
-*model* (Workflow → Actions, Queries, sensitive data, lifecycle events,
+*model* (Procedure → Actions, Queries, sensitive data, lifecycle events,
 introspection tooling) and expresses it the way Laravel Rust code is written.
 
 ---
@@ -15,7 +15,7 @@ introspection tooling) and expresses it the way Laravel Rust code is written.
 ## 1. Laravel Rust conventions we follow
 
 Taken from the official docs (packages, console, container, events, queues,
-workflows, validation, logging, testing, configuration, development):
+procedures, validation, logging, testing, configuration, development):
 
 | Convention | Source | How Cerebra applies it |
 |---|---|---|
@@ -27,10 +27,10 @@ workflows, validation, logging, testing, configuration, development):
 | Commands: `#[command("ns:action")] pub async fn`, clap-style args, `&mut Console` prompts | `/docs/console` | `make:*`, `cerebra:show`, `cerebra:run` |
 | Events: `#[derive(Event)]` structs, `#[listener]` fns, `event::fake()` in tests. Inside `db::transaction` listeners wait for commit unless `#[event(at_dispatch)]` | `/docs/events` | Cerebra lifecycle events are `#[event(at_dispatch)]` (PHP semantics; an `Error` event must survive rollback) + log listener |
 | Jobs: `#[derive(Queueable)]` + `#[job]`; dispatch inside `db::transaction` waits for commit | `/docs/queues` | Queued actions |
-| Durable workflows: `#[workflow]` + `run.step(...)` | `/docs/workflows` | Backing for chained Cerebra workflows |
+| Durable procedures: `#[workflow]` + `run.step(...)` | `/docs/workflows` | Backing for chained Cerebra procedures |
 | Validation: `#[validate(...)]` field rules | `/docs/validation` | Replaces `rules()` and `@property-read` checks |
 | Logging via `tracing`; spans carry fields onto every log line | `/docs/logging` | Replaces `Context::add('process', …)` and `Log::`. Run correlation is a span, not `laravel::context::add`, whose values are shared request-wide (ADR 0003 D9) |
-| Tests: `#[laravel::test]`, `tests/package.rs` with `for_testing().with_providers(...)` | `/docs/testing`, `/docs/packages` | All tests, on in-memory SQLite (`DATABASE_URL=sqlite::memory:` + `refresh_database`); workflows use the `memory` store and queues the `sync` connection in tests |
+| Tests: `#[laravel::test]`, `tests/package.rs` with `for_testing().with_providers(...)` | `/docs/testing`, `/docs/packages` | All tests, on in-memory SQLite (`DATABASE_URL=sqlite::memory:` + `refresh_database`); procedures use the `memory` store and queues the `sync` connection in tests |
 | Quality: `cargo fmt`, `cargo clippy --all-targets`, `cargo test` | `/docs/development` | CI and pre-commit |
 | Errors: `#[derive(thiserror::Error, Status)]` | `/docs/packages` | `cerebra::Error` (`InvalidPayload`, …) |
 
@@ -47,40 +47,40 @@ workflows, validation, logging, testing, configuration, development):
 | PHP Brain | Cerebra (Laravel Rust) | Notes |
 |---|---|---|
 | `abstract class Action` with `handle()` | `#[cerebra::action] pub async fn` | Function, as Laravel Rust prefers for stateless logic |
-| Dynamic payload object + `__get` / `__set` | **Typed payload struct** per workflow, passed as `&mut P` | Actions write to payload fields instead of adding new properties |
+| Dynamic payload object + `__get` / `__set` | **Typed payload struct** per procedure, passed as `&mut P` | Actions write to payload fields instead of adding new properties |
 | `@property-read` docblock key checks | Struct fields (enforced by the compiler) + `#[validate]` | "Expected keys" become compile-time guarantees |
 | `rules()` → Laravel Validator | `#[derive(Validate, cerebra::Payload)]` on the payload, `#[validate(...)]` on fields | Runs once before the first step (and before a standalone action); `Invalid` → `cerebra::Error::InvalidPayload` (422), `Failed` passes through (ADR 0003 D2) |
 | `runIf()` | `#[cerebra::action(run_if = fn_name)]` or `.run_if(...)` in the step list | `fn(&P) -> bool`; emits `ActionSkipped`; also honoured by standalone `run` (ADR 0003 D5) |
 | `runIn()` | `#[cerebra::action(queued, delay = 10.minutes())]` | `PendingDispatch::delay` at every dispatch (ADR 0004 D3) |
 | `implements ShouldQueue` | `#[cerebra::action(queued)]` | A concrete `<action>::Job { payload: Stored<P>, run }` per action, in its companion module; takes `&P`; `name = "…"` for a stable job name (ADR 0004 D1, ADR 0008 D2) |
-| `#[OnQueue('x')]` | `queue = "x"` attribute argument on action/workflow | Action queue, else the running workflow's (nested: its own), else default (ADR 0004 D2) |
-| `cancelWorkflow()` | Return `Ok(Flow::Cancel)` (vs `Ok(Flow::Continue)`) | Explicit return value, no magic flag on the payload |
-| `class Workflow` + `$actions` | `#[cerebra::workflow]` struct implementing `Workflow { type Payload; fn steps() }` | |
+| `#[OnQueue('x')]` | `queue = "x"` attribute argument on action/procedure | Action queue, else the running procedure's (nested: its own), else default (ADR 0004 D2) |
+| `cancelProcedure()` | Return `Ok(Flow::Cancel)` (vs `Ok(Flow::Continue)`) | Explicit return value, no magic flag on the payload |
+| `class Procedure` + `$actions` | `#[cerebra::procedure]` struct implementing `Procedure { type Payload; fn steps() }` | |
 | `addAction()` | `Steps::push(...)` builder | |
-| Sub-workflows in `$actions` | A workflow is itself a `Step<P>` | Cancel scope stays local, as in PHP |
+| Sub-procedures in `$actions` | A procedure is itself a `Step<P>` | Cancel scope stays local, as in PHP |
 | `DB::beginTransaction` / `rollBack` | `db::transaction(async \|tx\| …)` | Queued actions dispatched inside it go out only after commit (built into Laravel Rust) |
-| `$chain = true` (Bus chain) | Run on a Laravel Rust **durable workflow** (`run.step(...)` per action) | Upgrade: retries, idempotency keys, resumability. `#[workflow]` can't be generic, so the macro emits a concrete `<Name>Durable` wrapper that calls a generic driver; each step records the whole payload as `Stored<P>` (encrypted, restorable; ADR 0001 Q5, ADR 0002 D5) |
-| `Workflow::run()` / `::dispatch()` | `RegisterUser::run(payload).await?` / `RegisterUser::dispatch(payload).await?` | `dispatch` needs `#[cerebra::workflow(queued)]` (ADR 0004 D5) |
+| `$chain = true` (Bus chain) | Run on a Laravel Rust **durable workflow** (`run.step(...)` per action) | Upgrade: retries, idempotency keys, resumability. `#[workflow]` can't be generic, so the macro emits a concrete `<Name>Workflow` wrapper (`<Name>Durable` before ADR 0011) that calls a generic driver; each step records the whole payload as `Stored<P>` (encrypted, restorable; ADR 0001 Q5, ADR 0002 D5) |
+| `Procedure::run()` / `::dispatch()` | `RegisterUser::run(payload).await?` / `RegisterUser::dispatch(payload).await?` | `dispatch` needs `#[cerebra::procedure(queued)]` (ADR 0004 D5) |
 | `abstract class Query` | `#[cerebra::query] pub async fn` | Leaves the function unchanged and registers it for `cerebra:show`; `Query::run(...)` is a plain call |
-| `#[Sensitive('a','b')]` + `SensitiveValue` | `SensitiveString` (validatable) / `Sensitive<T>` + `#[sensitive]` field attribute | Redacting `Debug` / `Display` / `Serialize`; encrypted only inside `cerebra::Stored<T>`, which queued and durable payloads use. Keys live on the payload type, so actions and nested workflows inherit them (ADR 0002) |
-| `SensitiveValue::redact($msg)` | `cerebra::redact(&message, &payload)`, used for the `message` of `ActionError`/`WorkflowError` | Longest secret first; action events carry a redacted payload `snapshot` (ADR 0002 D4, D6) |
-| `Context::add('process', [name, uuid])` | `tracing` span `cerebra.workflow{workflow, run_id}` + a task-local scoped to the run's future | UUID v7; nested runs see their own run and their parent; `cerebra::current_run()` returns `None` outside a run |
-| Events `Processing / Processed / Error / Skipped / Cancelled` | `#[derive(Event)]` structs under `cerebra::events` | Same names, two families: `Workflow*` and `Action*` |
+| `#[Sensitive('a','b')]` + `SensitiveValue` | `SensitiveString` (validatable) / `Sensitive<T>` + `#[sensitive]` field attribute | Redacting `Debug` / `Display` / `Serialize`; encrypted only inside `cerebra::Stored<T>`, which queued and durable payloads use. Keys live on the payload type, so actions and nested procedures inherit them (ADR 0002) |
+| `SensitiveValue::redact($msg)` | `cerebra::redact(&message, &payload)`, used for the `message` of `ActionError`/`ProcedureError` | Longest secret first; action events carry a redacted payload `snapshot` (ADR 0002 D4, D6) |
+| `Context::add('process', [name, uuid])` | `tracing` span `cerebra.procedure{procedure, run_id}` + a task-local scoped to the run's future | UUID v7; nested runs see their own run and their parent; `cerebra::current_run()` returns `None` outside a run |
+| Events `Processing / Processed / Error / Skipped / Cancelled` | `#[derive(Event)]` structs under `cerebra::events` | Same names, two families: `Procedure*` and `Action*` |
 | `LogEventListener` (gated by `brain.log`) | `#[listener]` fns using `tracing::info!`, gated on `Section<CerebraConfig>` | |
 | `FinalizeTaskMiddleware` | Not needed | Lifecycle is emitted by the generated wrapper, not job middleware |
 | `config/brain.php` | `#[derive(Section)] CerebraConfig` (`CEREBRA_ROOT`, `CEREBRA_USE_DOMAINS`, `CEREBRA_USE_SUFFIX`, `CEREBRA_LOG_ENABLED`, …) | |
-| `make:workflow / make:action / make:query / make:test` | `#[command("make:…")]` generators | Must also add `mod` lines (undeclared modules are silently skipped) |
+| `make:procedure / make:action / make:query / make:test` | `#[command("make:…")]` generators | Must also add `mod` lines (undeclared modules are silently skipped) |
 | `brain:show` (reflection + `BrainMap` + `Printer`) | `cerebra:show` reading a **compile-time registry** | Macros submit to Cerebra's own `inventory` registry (the mechanism Laravel's discovery uses); no runtime file scanning |
 | `brain:run` (interactive, history) | `cerebra:run` using `console.choice/ask/password/confirm` | Payload schema comes from the registry; build payload via `serde_json` |
-| `brain:eject` | **Dropped** (could be re-added later) | Copying a crate into an app is not a Rust workflow; `cargo vendor` / a git dep covers it |
-| `brain:migrate`, `Process`, `Task`, `Processes/`, `Tasks/` | **Dropped** | Deprecated PHP-only aliases. Cerebra starts with Workflow/Action/Query only |
+| `brain:eject` | **Dropped** (could be re-added later) | Copying a crate into an app is not a Rust procedure; `cargo vendor` / a git dep covers it |
+| `brain:migrate`, `Process`, `Task`, `Processes/`, `Tasks/` | **Dropped** | Deprecated PHP-only aliases. Cerebra starts with Procedure/Action/Query only |
 
 ---
 
 ## 3. Target API (what users will write)
 
 ```rust
-// src/workflows/register_user.rs
+// src/procedures/register_user.rs
 use cerebra::prelude::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate, cerebra::Payload)]
@@ -95,10 +95,10 @@ pub struct RegisterUser {
     pub user_id: Option<i64>,
 }
 
-#[cerebra::workflow(queue = "default")]
-pub struct RegisterUserWorkflow;
+#[cerebra::procedure(queue = "default")]
+pub struct RegisterUserProcedure;
 
-impl Workflow for RegisterUserWorkflow {
+impl Procedure for RegisterUserProcedure {
     type Payload = RegisterUser;
 
     fn steps() -> Steps<RegisterUser> {
@@ -111,11 +111,11 @@ impl Workflow for RegisterUserWorkflow {
 }
 
 // Run synchronously inside a transaction
-let payload = RegisterUserWorkflow::run(payload).await?;
+let payload = RegisterUserProcedure::run(payload).await?;
 
-// Or durably: the macro generated a concrete `RegisterUserWorkflowDurable` that derives
+// Or durably: the macro generated a concrete `RegisterUserProcedureWorkflow` that derives
 // `Queueable` and has a `#[laravel::workflow::workflow]` impl.
-let run_id = RegisterUserWorkflow::start(payload).await?;
+let run_id = RegisterUserProcedure::start(payload).await?;
 ```
 
 ```rust
@@ -140,7 +140,7 @@ pub async fn find_active_users(team_id: i64) -> laravel::Result<Vec<User>> { …
 Design notes:
 - **Payload sharing across actions.** PHP actions take any object and read
   whatever keys they need. In Rust an action is generic over its payload, so
-  reusing one action in several workflows works in one of two ways. The action
+  reusing one action in several procedures works in one of two ways. The action
   takes a trait (`P: HasUserId`), or the user writes a small `From`/`AsMut`
   adapter. v1 ships concrete payload types. Accessor-trait derives are a
   possible v2 feature.
@@ -174,7 +174,7 @@ Design notes:
   deserialize, which is the PHP fix in `314e947`.
 - **Raw errors at the Laravel boundary.** The caller of `run` gets an action's original
   error. Phases 3 and 4 adapters must hand Laravel a **redacted** error (for
-  `failed_jobs.exception` and the workflow run's error), not that original
+  `failed_jobs.exception` and the procedure run's error), not that original
   (ADR 0002 D7).
 
 ---
@@ -192,7 +192,7 @@ brain-rust/
 │   │   │   ├── lib.rs         # re-exports, prelude, __private (macro support)
 │   │   │   ├── provider.rs    # CerebraServiceProvider
 │   │   │   ├── config.rs      # #[derive(Section)] CerebraConfig (Phase 5)
-│   │   │   ├── workflow.rs    # Workflow trait (+ hidden Named)
+│   │   │   ├── procedure.rs    # Procedure trait (+ hidden Named)
 │   │   │   ├── step.rs        # Step, StepKind, Steps, steps!
 │   │   │   ├── flow.rs        # Flow, IntoFlow
 │   │   │   ├── payload.rs     # Payload trait
@@ -201,18 +201,18 @@ brain-rust/
 │   │   │   ├── run.rs         # task-local current run, current_run(), span
 │   │   │   ├── durable.rs     # generic drive::<W>() behind the generated #[workflow] wrapper (Phase 4)
 │   │   │   ├── sensitive.rs   # SensitiveString, Sensitive<T>, redact() (Phase 2)
-│   │   │   ├── events.rs      # Workflow*/Action* events, #[event(at_dispatch)]
+│   │   │   ├── events.rs      # Procedure*/Action* events, #[event(at_dispatch)]
 │   │   │   ├── listeners.rs   # log listeners (Phase 5)
 │   │   │   ├── registry.rs    # compile-time registry (inventory, re-exported as __private)
 │   │   │   ├── error.rs       # cerebra::Error (InvalidPayload, returned with status 422)
 │   │   │   └── console/
 │   │   │       ├── mod.rs
-│   │   │       ├── make.rs    # make:workflow/action/query/test
+│   │   │       ├── make.rs    # make:procedure/action/query/test
 │   │   │       ├── show.rs    # cerebra:show (tree printer)
 │   │   │       └── run.rs     # cerebra:run (+ history in storage/)
 │   │   ├── stubs/             # include_str! templates for make:*
 │   │   └── tests/package.rs   # for_testing().with_providers(..) on in-memory SQLite
-│   └── cerebra-macros/        # #[cerebra::action], #[cerebra::workflow], #[cerebra::query], derive(Payload)
+│   └── cerebra-macros/        # #[cerebra::action], #[cerebra::procedure], #[cerebra::query], derive(Payload)
 ├── examples/demo-app/         # real Laravel Rust app used as an end-to-end fixture
 ├── AGENTS.md / CLAUDE.md      # mirrors the Laravel Rust generated-app convention
 └── .github/workflows/         # fmt, clippy, test, coverage, typos
@@ -260,13 +260,13 @@ Application::configure()
   §3, §4 and the phases below were updated to match.
 
 ### Phase 1: Core runtime, sync only (MVP) — **done, see [ADR 0003](docs/adr/0003-core-runtime.md)**
-- `Workflow` trait, `Steps`, `Flow`, the `#[cerebra::action]` and
-  `#[cerebra::workflow]` macros.
+- `Procedure` trait, `Steps`, `Flow`, the `#[cerebra::action]` and
+  `#[cerebra::procedure]` macros.
 - Sync runner inside `db::transaction`, with cancellation, `run_if` skip and
-  nested workflows (local cancel scope).
+  nested procedures (local cancel scope).
 - Validation before the first step, and `cerebra::Error::InvalidPayload`.
 - Lifecycle events and tracing span/context with `run_id` (UUID v7).
-- Tests: port `WorkflowTest`, `ActionTest`, `QueryTest`, minus the
+- Tests: port `ProcedureTest`, `ActionTest`, `QueryTest`, minus the
   deprecated-alias tests.
 - **Result (2026-12-01):** 45 tests (34 integration on in-memory SQLite, 10 macro
   unit tests, 1 trybuild test with 10 UI cases) plus 3 compiled doctests. 100% line
@@ -298,7 +298,7 @@ Application::configure()
 - Decided: option A, a validatable concrete `SensitiveString` (`#[derive(Newtype)]`) plus a
   generic `Sensitive<T>` for unvalidated values (ADR 0001 Q3, ADR 0002 D1).
 - Encrypted serde representation through `Stored<T>` (queue and workflow store, ADR 0002 D5).
-- `Sensitive<T>`, `#[sensitive]`, `redact()`, workflow → action inheritance.
+- `Sensitive<T>`, `#[sensitive]`, `redact()`, procedure → action inheritance.
 - Tests: port **all** of `SensitiveTest`, including the leak regressions from
   `f2871b4` and `314e947`. Add a test that `{:?}` of every event never
   contains the secret.
@@ -308,16 +308,16 @@ Application::configure()
   (ADR 0002 D5, D7).
 - `#[cerebra::action(queued, queue, delay, tries, backoff)]` generates a
   `Queueable` job.
-- Workflow `queue = "…"` acts as the fallback queue, matching the PHP
+- Procedure `queue = "…"` acts as the fallback queue, matching the PHP
   `dispatchQueued` rule.
-- `RegisterUserWorkflow::dispatch(payload)` sends the whole workflow as a job.
+- `RegisterUserProcedure::dispatch(payload)` sends the whole procedure as a job.
 - Tests use `queue::fake()`. They assert that dispatch happens after commit and
   that nothing is dispatched on rollback.
 - **Result (2026-12-01):**
   - Queued actions become concrete jobs carrying `Stored<P>` and the dispatching run.
-    `queue`, `delay`, `tries`, `backoff` and `name` options; the workflow-queue fallback;
+    `queue`, `delay`, `tries`, `backoff` and `name` options; the procedure-queue fallback;
     `run_if` and validation before dispatch.
-  - `#[cerebra::workflow(queued)]` adds `dispatch`. `ActionQueued` fires at dispatch, and
+  - `#[cerebra::procedure(queued)]` adds `dispatch`. `ActionQueued` fires at dispatch, and
     execution events fire in the worker. Errors handed to Laravel are redacted.
   - Verified on real root transactions, real `queue:work`, and a real `failed_jobs` row.
     22 tests plus 3 `trybuild` cases.
@@ -329,10 +329,10 @@ Application::configure()
 
     Every fixed guarantee is shown by a sabotage that makes its test fail. 32 queue tests.
 
-### Phase 4: Chained and durable workflows — **done, see [ADR 0005](docs/adr/0005-durable.md)**
-- `#[cerebra::workflow(durable, name = "…")]` (replaces `$chain = true`) generates a concrete
-  Laravel `#[workflow]` adapter, `<Workflow>Durable { payload: Stored<P> }`, and
-  `<Workflow>::start(payload)`. The generic driver `durable::drive::<W>` sits behind it.
+### Phase 4: Chained and durable procedures — **done, see [ADR 0005](docs/adr/0005-durable.md)**
+- `#[cerebra::procedure(durable, name = "…")]` (replaces `$chain = true`) generates a concrete
+  Laravel `#[workflow]` adapter, `<Procedure>Workflow { payload: Stored<P> }` (named `<Workflow>Durable` before ADR 0011), and
+  `<Procedure>::start(payload)`. The generic driver `durable::drive::<W>` sits behind it.
 - Each action is `run.step("<action name>", …)`, and repeats are `name#2`, `name#3`. Events
   are emitted inside steps (`cerebra:processing`, `cerebra:processed`, `cerebra:failed`, renamed
   `cerebra:failure` by ADR 0008 D4).
@@ -359,22 +359,22 @@ Application::configure()
   request value.
 
 ### Phase 6: Console — **done, see [ADR 0007](docs/adr/0007-console.md)**
-- `make:workflow`, `make:action`, `make:query` and `--test`, honoring
+- `make:procedure`, `make:action`, `make:query` and `--test`, honoring
   `root`, `use_domains` and `use_suffix` (Rust naming: `snake_case` files and
   fns, `PascalCase` structs). Each generator also inserts the `mod` lines.
-- `cerebra:show [--workflows|--actions|--queries] [--filter=] [--domain=]` renders
+- `cerebra:show [--procedures|--actions|--queries] [--filter=] [--domain=]` renders
   the tree from the registry, ported from `Printer`.
 - `cerebra:run [--rerun]`: target picker → payload prompts per field type,
   using `password` for sensitive fields → sync or queued → result. History goes
   in `storage/cerebra/history.json` with sensitive values never stored.
   Port Brain `f2871b4`'s console fixes (ADR 0002, port coverage): hidden prompts for
-  sensitive keys, redacted result tables (F7), workflow-level sensitive flags (F8), masked
+  sensitive keys, redacted result tables (F7), procedure-level sensitive flags (F8), masked
   rerun previews (F9), and redacted run errors (F10).
 - Tests use `app.command("cerebra:show --filter=User")` with output assertions.
 - Revised after review: generations are all-or-nothing (preflight, `create_new`, rollback);
   inline and `#[path]` modules are refused; `cerebra:run` decodes before its preview, keeps
   recorded sensitive fields, and identifies targets by kind and path. **The default layout
-  is flat** (`src/workflows/`, `src/actions/`, `src/queries/`); `CEREBRA_ROOT` is opt-in, and a
+  is flat** (`src/procedures/`, `src/actions/`, `src/queries/`); `CEREBRA_ROOT` is opt-in, and a
   root named like an imported crate becomes `<name>_app`.
 - Done as planned, plus: `--model` for `make:query`; a golden test that compiles the
   generated code (`tests/generated.rs`); a field schema from `#[derive(Payload)]` and a
@@ -387,8 +387,8 @@ Application::configure()
 - [Coming from Brain](docs/coming-from-brain.md): every Brain concept and API, including the
   deprecated `Process`/`Task`, mapped to Cerebra, and the intentional differences from the
   ADRs. Its Rust examples are doctests too.
-- `examples/demo-app`: a Laravel Rust application with a register-user workflow (a sync
-  action, a queued action, a sensitive password), a durable workflow and a query, with its
+- `examples/demo-app`: a Laravel Rust application with a register-user procedure (a sync
+  action, a queued action, a sensitive password), a durable procedure and a query, with its
   tests. It is a workspace member, and CI's `demo-app` job builds it and runs its tests.
 - Packaging:
   - complete metadata for both crates, at 0.1.0;
@@ -418,26 +418,33 @@ still open.
   holding a payload secret are refused; debounce IDs are stored as an HMAC under `APP_KEY`;
   `delay` takes a span or a time (D1).
 - ~~The generated `<Name>Job` structs can clash with a user type~~: a queued action's job is
-  `<action>::Job`, defined in the companion module (D2). Workflows keep `<Workflow>Job` and
-  `<Workflow>Durable`: a struct has no companion module (D2, known limitation).
+  `<action>::Job`, defined in the companion module (D2). Procedures keep `<Procedure>Job` and
+  `<Procedure>Durable`: a struct has no companion module (D2, known limitation).
 - ~~The debug assertion that the step list is stable between replays (§8)~~: `cerebra:processing`
   records the list; a debug build fails a replay whose list differs, naming the first
   differing step; a release build warns (D3).
-- ~~`workflow:retry` doesn't re-announce a second failure as `WorkflowError`~~: `cerebra:failure` (renamed from `cerebra:failed`)
+- ~~`workflow:retry` doesn't re-announce a second failure as `ProcedureError`~~: `cerebra:failure` (renamed from `cerebra:failed`)
   is recorded as failed, so a retry deletes it (D4).
+
+**Done: the rename to procedures (ADR 0011)**
+
+- Cerebra's `Workflow` is now a **procedure**: `cerebra::Procedure`, `#[cerebra::procedure]`,
+  `Procedure*` events, the `cerebra.procedure` span, `src/procedures/`, `make:procedure`,
+  `cerebra:show --procedures`, `CEREBRA_PROCEDURE_SUFFIX`, and a durable procedure's Laravel
+  adapter is `<Name>Workflow`. "Workflow" now means Laravel's durable workflows only.
 
 **Done in v2, batch 3 (ADR 0010)**
 
-- ~~Flatten nested workflows into the outer run's steps (ADR 0005 D8)~~: a durable run's nested
-  workflow actions are steps named `<nested>/<action>`, each recorded, retried and keyed on its
-  own, with the nested workflow's events, run ID and cancel kept; runs started before keep the
+- ~~Flatten nested procedures into the outer run's steps (ADR 0005 D8)~~: a durable run's nested
+  procedure actions are steps named `<nested>/<action>`, each recorded, retried and keyed on its
+  own, with the nested procedure's events, run ID and cancel kept; runs started before keep the
   one-step layout, detected from their recorded step list (D1).
 - ~~A step error that held a secret loses `fatal` / `retry_after`~~: `cerebra::fatal` and
   `cerebra::retry_after` survive redaction, and so does Laravel's own `fatal` (recognised by its
   type name); Laravel's own `retry_after` keeps only "retry" (D2).
 - ~~An after-commit failure ... `workflow:retry` can't get past it~~: `workflow:retry` acknowledges
   the lost follow-up work, recorded by the `cerebra:follow-ups` step, and completes the run (D3).
-- ~~Payload reuse across workflows (§7.4)~~: `#[payload(get = Trait)]` / `#[payload(get_mut = Trait)]`
+- ~~Payload reuse across procedures (§7.4)~~: `#[payload(get = Trait)]` / `#[payload(get_mut = Trait)]`
   accessors, and `#[cerebra::action(payloads = [A, B])]` on an action generic over its payload,
   expanded per payload with a `Payloads` trait in the companion module (D4).
 - ~~A queued job's `failed` hook sees the redacted error, not the original type~~: a typed
@@ -447,7 +454,7 @@ still open.
 **Done in v2, batch 2 (ADR 0009)**
 
 - ~~`cerebra:show` doesn't port Brain's grouping by subdirectory~~: items under a subdirectory
-  of `workflows`/`actions`/`queries` are grouped, with Brain's `PrinterTest` layout; the
+  of `procedures`/`actions`/`queries` are grouped, with Brain's `PrinterTest` layout; the
   domain filter is unchanged (D1).
 - ~~The generators refuse custom `#[path]` and inline module layouts~~: they follow both as
   rustc resolves them; only `#[cfg]` duplicates, `cfg_attr` paths and paths leaving the crate
@@ -469,7 +476,7 @@ still open.
 
 **Runtime and queues**
 
-- A queued workflow's `<Workflow>Job` and a durable workflow's `<Workflow>Durable` can still
+- A queued procedure's `<Procedure>Job` and a durable procedure's `<Procedure>Durable` can still
   clash with a user type of that name (ADR 0008 D2).
 - Cerebra repeats Laravel's private routing rule so a `sync` dispatch doesn't claim a waiting
   debounced job's ID (ADR 0008 D1); report upstream that `send` should check `runs_inline`
@@ -477,11 +484,11 @@ still open.
 - Brain's event `meta` timestamps aren't ported; timestamps come from `tracing` (ADR 0003).
 - Actions as structs with `impl Action`, closer to Brain's classes (§7.2).
 
-**Durable workflows (ADR 0005)**
+**Durable procedures (ADR 0005)**
 
 - Laravel's own `workflow::retry_after` on an error that quotes a secret loses its time
   (ADR 0010 D2); a public accessor upstream would fix it.
-- A flattened nested workflow commits per action, not in one transaction (ADR 0010 D1).
+- A flattened nested procedure commits per action, not in one transaction (ADR 0010 D1).
 - `run_if` runs on every replay, so it must stay pure and cheap.
 - A changed step list only warns in release builds (ADR 0008 D3); decide whether it should
   fail there too.
@@ -520,7 +527,6 @@ still open.
 - A Postgres (and MySQL) compatibility job in CI; the tests run on SQLite (ADR 0001).
 - `cargo public-api` checks, `lefthook` pre-commit hooks and a `clippy::cognitive_complexity`
   threshold, listed in §6 but not set up.
-- The `workflow` name overlaps with Laravel Rust's durable workflows (§7.3).
 
 ---
 
@@ -556,11 +562,11 @@ wrong payload type in `steps![]` gives a readable error".
 2. **Actions as functions or structs.** The plan uses functions to match the
    Laravel Rust docs. Structs with `impl Action` would read closer to PHP
    Brain.
-3. **Name clash with Laravel's `#[workflow]`.** Cerebra's attribute is always
-   path-qualified (`#[cerebra::workflow]`), but the *concept* name overlaps
-   with Laravel Rust's durable workflows. Keep the name (familiar to Brain
-   users) or rename it (for example `Flow`/`Process`)?
-4. **Payload reuse across workflows.** Should v1 include accessor-trait
+3. ~~**Name clash with Laravel's `#[workflow]`.**~~ Decided by the maintainer:
+   Cerebra's concept is a **procedure** (`#[cerebra::procedure]`, `cerebra::Procedure`,
+   `src/procedures/`), and a durable procedure runs on a Laravel workflow, its generated
+   `<Name>Workflow` adapter (ADR 0011).
+4. **Payload reuse across procedures.** Should v1 include accessor-trait
    derives, or ship concrete types only?
 5. **`cerebra:eject`.** Drop it, or add a Rust version of PHP's `brain:eject` that copies the crate
    source into the app?
@@ -574,7 +580,7 @@ wrong payload type in `steps![]` gives a readable error".
 - **Macro complexity.** Proc-macro errors can be awful. Mitigate with
   `trybuild` tests and by keeping macros thin, with the logic in the runtime
   crate.
-- **Durable workflow semantics differ from Bus chains.** Replay means `steps()`
+- **Durable procedure semantics differ from Bus chains.** Replay means `steps()`
   has to be deterministic. Document it and add a debug assertion that the
   step list is stable between replays. *Done: ADR 0008 D3.*
 - ~~Testing needs PostgreSQL.~~ Resolved in Phase 0: `refresh_database` supports

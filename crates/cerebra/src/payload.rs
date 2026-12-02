@@ -3,7 +3,7 @@ use std::future::Future;
 use laravel::validation::ValidationError;
 use serde_json::Value;
 
-/// A workflow's or action's payload.
+/// A procedure's or action's payload.
 ///
 /// Derive it with `#[derive(Serialize, Validate, cerebra::Payload)]`: the payload's
 /// `#[validate(..)]` rules run before the first step, events carry a redacted
@@ -18,7 +18,7 @@ use serde_json::Value;
 /// [`Sensitive<T>`]: crate::Sensitive
 /// [`Redacted`]: crate::Redacted
 pub trait Payload: Send + Sync + 'static {
-    /// Check the payload before a workflow or a standalone action runs.
+    /// Check the payload before a procedure or a standalone action runs.
     ///
     /// The default accepts every payload.
     fn validate(&self) -> impl Future<Output = Result<(), ValidationError>> + Send {
@@ -33,8 +33,8 @@ pub trait Payload: Send + Sync + 'static {
     }
 
     /// The names of the payload's sensitive fields: the ones marked `#[sensitive]` and the ones
-    /// whose type is `SensitiveString` or `Sensitive<T>`. Every workflow and action using the
-    /// payload inherits them, which is Brain's `#[Sensitive]` on a workflow class.
+    /// whose type is `SensitiveString` or `Sensitive<T>`. Every procedure and action using the
+    /// payload inherits them, which is Brain's `#[Sensitive]` on a procedure class.
     #[must_use]
     fn sensitive_keys() -> &'static [&'static str]
     where
@@ -61,5 +61,5 @@ pub trait Payload: Send + Sync + 'static {
     }
 }
 
-/// A workflow that needs no data, like PHP Brain's `null` payload.
+/// A procedure that needs no data, like PHP Brain's `null` payload.
 impl Payload for () {}

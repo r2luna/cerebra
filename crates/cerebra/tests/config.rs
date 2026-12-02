@@ -21,7 +21,7 @@ fn the_defaults_mirror_brain_s_config() {
             root: None,
             use_domains: false,
             use_suffix: false,
-            workflow_suffix: "Workflow".into(),
+            procedure_suffix: "Procedure".into(),
             action_suffix: "Action".into(),
             query_suffix: "Query".into(),
             log: false,
@@ -36,7 +36,7 @@ fn with_env() -> Application {
             ("CEREBRA_ROOT", "domain"),
             ("CEREBRA_USE_DOMAINS", "true"),
             ("CEREBRA_USE_SUFFIX", "1"),
-            ("CEREBRA_WORKFLOW_SUFFIX", "Flow"),
+            ("CEREBRA_PROCEDURE_SUFFIX", "Flow"),
             ("CEREBRA_ACTION_SUFFIX", "Step"),
             ("CEREBRA_QUERY_SUFFIX", "Finder"),
             ("CEREBRA_LOG_ENABLED", "true"),
@@ -52,7 +52,7 @@ fn every_setting_reads_its_cerebra_variable() {
             root: Some("domain".into()),
             use_domains: true,
             use_suffix: true,
-            workflow_suffix: "Flow".into(),
+            procedure_suffix: "Flow".into(),
             action_suffix: "Step".into(),
             query_suffix: "Finder".into(),
             log: true,
@@ -100,7 +100,7 @@ fn an_application_overrides_settings_with_section_mut() {
     assert!(settings.log);
     assert_eq!(settings.root_dir(), Some("logic"), "a root, set in code");
     assert!(settings.use_suffix, "from the environment");
-    assert_eq!(settings.workflow_suffix, "Workflow", "a default");
+    assert_eq!(settings.procedure_suffix, "Procedure", "a default");
 }
 
 fn without_provider() -> Application {

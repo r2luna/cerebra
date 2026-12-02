@@ -2,7 +2,7 @@ use crate::{Payload, Steps};
 
 /// A list of steps that run in order on one payload.
 ///
-/// Put `#[cerebra::workflow]` on the struct and implement this trait for it:
+/// Put `#[cerebra::procedure]` on the struct and implement this trait for it:
 ///
 /// ```no_run
 /// use cerebra::prelude::*;
@@ -11,10 +11,10 @@ use crate::{Payload, Steps};
 /// # impl cerebra::Payload for RegisterUser {}
 /// # #[cerebra::action] pub async fn create_user(_: &mut RegisterUser) {}
 /// # #[cerebra::action] pub async fn charge_card(_: &mut RegisterUser) {}
-/// #[cerebra::workflow]
-/// pub struct RegisterUserWorkflow;
+/// #[cerebra::procedure]
+/// pub struct RegisterUserProcedure;
 ///
-/// impl Workflow for RegisterUserWorkflow {
+/// impl Procedure for RegisterUserProcedure {
 ///     type Payload = RegisterUser;
 ///
 ///     fn steps() -> Steps<RegisterUser> {
@@ -23,24 +23,24 @@ use crate::{Payload, Steps};
 /// }
 ///
 /// # async fn example(payload: RegisterUser) -> laravel::Result<()> {
-/// let payload = RegisterUserWorkflow::run(payload).await?;
+/// let payload = RegisterUserProcedure::run(payload).await?;
 /// # Ok(())
 /// # }
 /// # fn main() {}
 /// ```
 ///
-/// `steps` must be deterministic and free of I/O: it describes the workflow, it doesn't run it.
+/// `steps` must be deterministic and free of I/O: it describes the procedure, it doesn't run it.
 ///
-/// # Durable workflows
+/// # Durable procedures
 ///
-/// `#[cerebra::workflow(durable, name = "users.register")]` also makes the workflow a Laravel
-/// durable workflow (PHP Brain's `$chain = true`). `RegisterUserWorkflow::start(payload)`
+/// `#[cerebra::procedure(durable, name = "users.register")]` also makes the procedure a Laravel
+/// durable procedure (PHP Brain's `$chain = true`). `RegisterUserProcedure::start(payload)`
 /// starts a run in which each action is a recorded step. A run that sleeps, retries or
 /// resumes in another worker replays the recorded steps instead of running them again. The
 /// payload must be `Serialize` and `Deserialize`, and steps record it encrypted as
 /// [`Stored`](crate::Stored). Inside a step, [`current_run`](crate::current_run) gives the
 /// step's idempotency key. See ADR 0005.
-pub trait Workflow: Named + 'static {
+pub trait Procedure: Named + 'static {
     /// The data every step reads and writes.
     type Payload: Payload;
 
@@ -48,18 +48,18 @@ pub trait Workflow: Named + 'static {
     fn steps() -> Steps<Self::Payload>;
 }
 
-/// A workflow's stable name, set by `#[cerebra::workflow]`.
+/// A procedure's stable name, set by `#[cerebra::procedure]`.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` is missing `#[cerebra::workflow]`",
-    label = "add `#[cerebra::workflow]` to this struct",
-    note = "the attribute names the workflow and generates its `run` and `step` functions"
+    message = "`{Self}` is missing `#[cerebra::procedure]`",
+    label = "add `#[cerebra::procedure]` to this struct",
+    note = "the attribute names the procedure and generates its `run` and `step` functions"
 )]
 pub trait Named {
-    /// The workflow's name: its module path, or `#[cerebra::workflow(name = "..")]`.
+    /// The procedure's name: its module path, or `#[cerebra::procedure(name = "..")]`.
     const NAME: &'static str;
 
-    /// `#[cerebra::workflow(queue = "..")]`: the queue of `dispatch`, and of its queued
+    /// `#[cerebra::procedure(queue = "..")]`: the queue of `dispatch`, and of its queued
     /// actions that have no queue of their own.
     const QUEUE: Option<&'static str>;
 }

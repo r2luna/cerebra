@@ -1,8 +1,8 @@
 //! Records an onboarding.
 
-use crate::workflows::onboard_user::OnboardUserPayload;
+use crate::procedures::onboard_user::OnboardUserPayload;
 
-/// A step of the durable `OnboardUser` workflow: recorded once, never repeated on replay.
+/// A step of the durable `OnboardUser` procedure: recorded once, never repeated on replay.
 ///
 /// A worker that crashes between the step's commit and its record runs it again, so the
 /// insert is keyed by the step's idempotency key, `"<run id>:<step name>"`: a second try

@@ -1,13 +1,13 @@
 //! The compile-time registry behind `cerebra:show` and `cerebra:run`.
 //!
-//! `#[cerebra::action]`, `#[cerebra::workflow]` and `#[cerebra::query]` submit an entry for
+//! `#[cerebra::action]`, `#[cerebra::procedure]` and `#[cerebra::query]` submit an entry for
 //! each item with [`inventory`], the mechanism Laravel's own discovery uses (ADR 0001, Q1).
 //! Entries are built by the macros; their fields are public so tools can read them.
 
 use std::fmt;
 
 pub use crate::runnable::{Dispatch, Runner};
-use crate::{StepKind, Workflow};
+use crate::{Procedure, StepKind};
 
 /// A `#[cerebra::action]` function.
 #[derive(Debug)]
@@ -32,9 +32,9 @@ pub struct ActionInfo {
     pub runner: fn() -> Option<Runner>,
 }
 
-/// A `#[cerebra::workflow]` struct.
+/// A `#[cerebra::procedure]` struct.
 #[derive(Debug)]
-pub struct WorkflowInfo {
+pub struct ProcedureInfo {
     /// The struct's name.
     pub name: &'static str,
     /// Its stable name: the module path, or `name = ".."`.
@@ -49,9 +49,9 @@ pub struct WorkflowInfo {
     pub steps: fn() -> Vec<StepInfo>,
     /// Its queue, the fallback for its queued actions.
     pub queue: Option<&'static str>,
-    /// With `#[cerebra::workflow(queued)]`, the name of the job `dispatch` sends.
+    /// With `#[cerebra::procedure(queued)]`, the name of the job `dispatch` sends.
     pub job: Option<&'static str>,
-    /// With `#[cerebra::workflow(durable)]`: `start` runs it as a Laravel workflow named `path`,
+    /// With `#[cerebra::procedure(durable)]`: `start` runs it as a Laravel workflow named `path`,
     /// Brain's `$chain = true` (ADR 0005).
     pub durable: bool,
     /// The payload's fields, for `cerebra:run` (ADR 0007).
@@ -67,7 +67,7 @@ pub struct QueuedInfo {
     pub job: &'static str,
     /// The action's connection, or `None` for the default connection.
     pub connection: Option<&'static str>,
-    /// The action's own queue; without one, the workflow's queue is used.
+    /// The action's own queue; without one, the procedure's queue is used.
     pub queue: Option<&'static str>,
 }
 
@@ -129,19 +129,19 @@ impl PartialEq for ModelInfo {
 
 impl Eq for ModelInfo {}
 
-/// One step of a registered workflow.
+/// One step of a registered procedure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepInfo {
     /// The step's name.
     pub name: &'static str,
-    /// Action or nested workflow.
+    /// Action or nested procedure.
     pub kind: StepKind,
     /// Whether the step has a `run_if`.
     pub conditional: bool,
 }
 
 inventory::collect!(ActionInfo);
-inventory::collect!(WorkflowInfo);
+inventory::collect!(ProcedureInfo);
 inventory::collect!(QueryInfo);
 
 /// Every registered action, sorted by path.
@@ -150,10 +150,10 @@ pub fn actions() -> Vec<&'static ActionInfo> {
     sorted(inventory::iter::<ActionInfo>.into_iter().collect(), |info| info.path)
 }
 
-/// Every registered workflow, sorted by path.
+/// Every registered procedure, sorted by path.
 #[must_use]
-pub fn workflows() -> Vec<&'static WorkflowInfo> {
-    sorted(inventory::iter::<WorkflowInfo>.into_iter().collect(), |info| info.path)
+pub fn procedures() -> Vec<&'static ProcedureInfo> {
+    sorted(inventory::iter::<ProcedureInfo>.into_iter().collect(), |info| info.path)
 }
 
 /// Every registered query, sorted by path.
@@ -170,7 +170,7 @@ fn sorted<T>(mut items: Vec<&'static T>, key: fn(&T) -> &'static str) -> Vec<&'s
 /// The steps of `W`, described for the registry.
 #[doc(hidden)]
 #[must_use]
-pub fn __steps<W: Workflow>() -> Vec<StepInfo> {
+pub fn __steps<W: Procedure>() -> Vec<StepInfo> {
     W::steps()
         .iter()
         .map(|step| StepInfo {

@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 use crate::CerebraConfig;
 use crate::events::{
-    ActionCancelled, ActionError, ActionProcessed, ActionProcessing, ActionQueued, ActionSkipped, WorkflowError,
-    WorkflowProcessed, WorkflowProcessing,
+    ActionCancelled, ActionError, ActionProcessed, ActionProcessing, ActionQueued, ActionSkipped, ProcedureError,
+    ProcedureProcessed, ProcedureProcessing,
 };
 
 /// The `tracing` target of Cerebra's log lines.
@@ -26,7 +26,7 @@ struct Line<'a> {
     kind: &'static str,
     event: &'static str,
     run_id: Option<Uuid>,
-    workflow: Option<&'a str>,
+    procedure: Option<&'a str>,
     action: Option<&'a str>,
     payload: Option<&'a Value>,
     parent_run_id: Option<Uuid>,
@@ -38,9 +38,9 @@ struct Line<'a> {
 }
 
 impl Line<'_> {
-    fn workflow(event: &'static str) -> Self {
+    fn procedure(event: &'static str) -> Self {
         Self {
-            kind: "Workflow",
+            kind: "Procedure",
             event,
             ..Self::default()
         }
@@ -61,7 +61,7 @@ impl Line<'_> {
         let shown = |value: Option<String>| value.unwrap_or_default();
         let run_id = shown(self.run_id.map(|id| id.to_string()));
         let message = format!("(id: {run_id}) {} Event: {}", self.kind, self.event);
-        let workflow = text(self.workflow);
+        let procedure = text(self.procedure);
         let action = text(self.action);
         let payload = shown(self.payload.map(ToString::to_string));
         let parent_run_id = shown(self.parent_run_id.map(|id| id.to_string()));
@@ -74,14 +74,14 @@ impl Line<'_> {
         if error {
             tracing::error!(
                 target: TARGET,
-                run_id, workflow, action, payload, parent_run_id, status,
+                run_id, procedure, action, payload, parent_run_id, status,
                 error = error_message, committed, connection, queue, timestamp,
                 "{message}"
             );
         } else {
             tracing::info!(
                 target: TARGET,
-                run_id, workflow, action, payload, parent_run_id, status,
+                run_id, procedure, action, payload, parent_run_id, status,
                 error = error_message, committed, connection, queue, timestamp,
                 "{message}"
             );
@@ -93,7 +93,7 @@ macro_rules! action_line {
     ($event:ident, $type:ty) => {
         Line {
             run_id: $event.run_id,
-            workflow: $event.workflow.as_deref(),
+            procedure: $event.procedure.as_deref(),
             action: Some($event.action),
             payload: Some(&$event.payload),
             ..Line::action(::std::any::type_name::<$type>())
@@ -101,44 +101,44 @@ macro_rules! action_line {
     };
 }
 
-/// Logs `WorkflowProcessing`.
+/// Logs `ProcedureProcessing`.
 #[listener]
-pub async fn log_workflow_processing(event: Event<WorkflowProcessing>, config: Section<CerebraConfig>) {
+pub async fn log_procedure_processing(event: Event<ProcedureProcessing>, config: Section<CerebraConfig>) {
     if config.log {
         Line {
             run_id: Some(event.run_id),
-            workflow: Some(event.workflow),
+            procedure: Some(event.procedure),
             parent_run_id: event.parent_run_id,
-            ..Line::workflow(std::any::type_name::<WorkflowProcessing>())
+            ..Line::procedure(std::any::type_name::<ProcedureProcessing>())
         }
         .write(false);
     }
 }
 
-/// Logs `WorkflowProcessed`.
+/// Logs `ProcedureProcessed`.
 #[listener]
-pub async fn log_workflow_processed(event: Event<WorkflowProcessed>, config: Section<CerebraConfig>) {
+pub async fn log_procedure_processed(event: Event<ProcedureProcessed>, config: Section<CerebraConfig>) {
     if config.log {
         Line {
             run_id: Some(event.run_id),
-            workflow: Some(event.workflow),
-            ..Line::workflow(std::any::type_name::<WorkflowProcessed>())
+            procedure: Some(event.procedure),
+            ..Line::procedure(std::any::type_name::<ProcedureProcessed>())
         }
         .write(false);
     }
 }
 
-/// Logs `WorkflowError`, at `error`.
+/// Logs `ProcedureError`, at `error`.
 #[listener]
-pub async fn log_workflow_error(event: Event<WorkflowError>, config: Section<CerebraConfig>) {
+pub async fn log_procedure_error(event: Event<ProcedureError>, config: Section<CerebraConfig>) {
     if config.log {
         Line {
             run_id: Some(event.run_id),
-            workflow: Some(event.workflow),
+            procedure: Some(event.procedure),
             status: Some(event.status),
             message: Some(&event.message),
             committed: Some(event.committed),
-            ..Line::workflow(std::any::type_name::<WorkflowError>())
+            ..Line::procedure(std::any::type_name::<ProcedureError>())
         }
         .write(true);
     }

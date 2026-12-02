@@ -4,10 +4,10 @@ use cerebra::prelude::*;
 pub struct Order;
 impl cerebra::Payload for Order {}
 
-#[cerebra::workflow(durable, queued, name = "orders.place")]
+#[cerebra::procedure(durable, queued, name = "orders.place")]
 pub struct PlaceOrder;
 
-impl Workflow for PlaceOrder {
+impl Procedure for PlaceOrder {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {

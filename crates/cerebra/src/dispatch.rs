@@ -16,7 +16,7 @@ use crate::step::BoxFuture;
 /// The connection, queue and delay of one dispatch of a queued action.
 ///
 /// `<action>::dispatch_with` starts from the action's own options (`connection`, `queue`, or
-/// else the running workflow's queue, and `delay`) and hands them to a closure, which may
+/// else the running procedure's queue, and `delay`) and hands them to a closure, which may
 /// override each one, as Laravel's `PendingDispatch` does:
 ///
 /// ```no_run
@@ -126,7 +126,7 @@ pub struct Delay {
     sleep: Sleep,
 }
 
-/// How a durable workflow sleeps for a queued action's delay.
+/// How a durable procedure sleeps for a queued action's delay.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Sleep {
     For(ZonedDateTimeArithmetic),

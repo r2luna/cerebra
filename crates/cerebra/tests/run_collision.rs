@@ -1,5 +1,5 @@
-//! `cerebra:run` with colliding names (Codex's Phase 6 review): a sync workflow named like an
-//! action's path, and two workflows with one name. In a test binary of their own, since the
+//! `cerebra:run` with colliding names (Codex's Phase 6 review): a sync procedure named like an
+//! action's path, and two procedures with one name. In a test binary of their own, since the
 //! duplicate is left out of every picker of the binary.
 
 #![allow(clippy::unused_async, reason = "fixtures stand in for user code")]
@@ -21,10 +21,10 @@ pub async fn marked(_payload: &mut ()) {
 }
 
 /// Named like the action's path: a different target, of another kind.
-#[cerebra::workflow(name = "run_collision::marked")]
+#[cerebra::procedure(name = "run_collision::marked")]
 pub struct Colliding;
 
-impl Workflow for Colliding {
+impl Procedure for Colliding {
     type Payload = ();
 
     fn steps() -> Steps<()> {
@@ -32,10 +32,10 @@ impl Workflow for Colliding {
     }
 }
 
-#[cerebra::workflow(name = "run_collision.twice")]
+#[cerebra::procedure(name = "run_collision.twice")]
 pub struct First;
 
-impl Workflow for First {
+impl Procedure for First {
     type Payload = ();
 
     fn steps() -> Steps<()> {
@@ -43,10 +43,10 @@ impl Workflow for First {
     }
 }
 
-#[cerebra::workflow(name = "run_collision.twice")]
+#[cerebra::procedure(name = "run_collision.twice")]
 pub struct Second;
 
-impl Workflow for Second {
+impl Procedure for Second {
     type Payload = ();
 
     fn steps() -> Steps<()> {
@@ -75,28 +75,28 @@ fn recorded(entries: &serde_json::Value) {
     std::fs::write(path, entries.to_string()).unwrap();
 }
 
-/// The picker tells the workflow from the action by kind; the twice-registered name is left
+/// The picker tells the procedure from the action by kind; the twice-registered name is left
 /// out, with a warning.
 #[laravel::test(app = app)]
 async fn the_picker_tells_targets_apart(app: Application) {
     assert_eq!(Colliding::NAME, marked::NAME);
     app.command("cerebra:run")
-        .expects_choice("What do you want to run?", format!("workflow:{}", Colliding::NAME))
+        .expects_choice("What do you want to run?", format!("procedure:{}", Colliding::NAME))
         .expects_password("Payload (JSON)", "null")
         .expects_confirmation("Execute?", false)
         .await
         .assert_successful()
-        .assert_error_output_contains("`workflow:run_collision.twice` is registered twice")
+        .assert_error_output_contains("`procedure:run_collision.twice` is registered twice")
         .assert_error_output_contains("Colliding::run(..)");
 }
 
-/// A recorded action reruns the action, not the workflow with the same name; a recorded run of
+/// A recorded action reruns the action, not the procedure with the same name; a recorded run of
 /// the twice-registered name is refused.
 #[laravel::test(app = app)]
 async fn a_rerun_finds_its_target_by_kind(app: Application) {
     recorded(&serde_json::json!([
         { "target": marked::NAME, "kind": "action", "mode": "now", "payload": null, "timestamp": "t" },
-        { "target": "run_collision.twice", "kind": "workflow", "mode": "now", "payload": null, "timestamp": "t" },
+        { "target": "run_collision.twice", "kind": "procedure", "mode": "now", "payload": null, "timestamp": "t" },
     ]));
     let before = ACTION_RUNS.load(Ordering::SeqCst);
     app.command("cerebra:run --rerun")
@@ -110,5 +110,5 @@ async fn a_rerun_finds_its_target_by_kind(app: Application) {
         .expects_choice("Select a previous run:", "2".to_owned())
         .await
         .assert_exit_code(1)
-        .assert_error_output_contains("isn't a registered workflow any more, or is registered twice");
+        .assert_error_output_contains("isn't a registered procedure any more, or is registered twice");
 }

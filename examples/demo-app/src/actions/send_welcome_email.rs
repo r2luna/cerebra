@@ -1,8 +1,8 @@
 //! Sends the welcome email, from a queue worker.
 
-use crate::workflows::register_user::RegisterUserPayload;
+use crate::procedures::register_user::RegisterUserPayload;
 
-/// Queued: runs in a worker, after the workflow's transaction commits. Here it records the
+/// Queued: runs in a worker, after the procedure's transaction commits. Here it records the
 /// email it would send.
 ///
 /// # Errors

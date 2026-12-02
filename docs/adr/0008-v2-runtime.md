@@ -1,5 +1,9 @@
 # ADR 0008: v2 runtime and queue follow-ups (batch 1)
 
+> **Renamed since:** Cerebra's *workflows* are now *procedures* ([ADR 0011](0011-rename-procedure.md)).
+> This ADR keeps the old names as history: read `Workflow` as `Procedure`, `#[cerebra::workflow]`
+> as `#[cerebra::procedure]`, and a durable workflow's `<Name>Durable` adapter as `<Name>Workflow`.
+
 - **Status:** Proposed (v2 batch 1 output, revised after the independent review, waiting for
   maintainer review)
 - **Date:** 2026-12-02

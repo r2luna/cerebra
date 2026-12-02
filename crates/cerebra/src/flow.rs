@@ -1,15 +1,15 @@
-/// What an action tells the workflow runner to do next.
+/// What an action tells the procedure runner to do next.
 ///
-/// Returning [`Flow::Cancel`] replaces PHP Brain's `$this->cancelWorkflow()`: the runner
-/// stops the current workflow before the next step and emits
+/// Returning [`Flow::Cancel`] replaces PHP Brain's `$this->cancelProcedure()`: the runner
+/// stops the current procedure before the next step and emits
 /// [`ActionCancelled`](crate::events::ActionCancelled) for that step. Cancelling inside a
-/// nested workflow only stops the nested workflow.
+/// nested procedure only stops the nested procedure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Flow {
     /// Run the next step.
     #[default]
     Continue,
-    /// Stop the current workflow; the steps already run are kept.
+    /// Stop the current procedure; the steps already run are kept.
     Cancel,
 }
 

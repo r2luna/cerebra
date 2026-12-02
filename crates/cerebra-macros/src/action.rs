@@ -9,7 +9,7 @@ use crate::options;
 
 /// Options of `#[cerebra::action]`. `QUEUED_ONLY` are for queued actions (ADR 0004, ADR 0008
 /// D1); `tries`, `backoff` and `timeout` apply to a queued action's job and to the action's
-/// step in a durable workflow (ADR 0005 D6).
+/// step in a durable procedure (ADR 0005 D6).
 const OPTIONS: &[&str] = &[
     "run_if",
     "queued!",
@@ -103,7 +103,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
                 /// The action's stable name: its module path.
                 pub const NAME: &str = ::core::module_path!();
 
-                /// This action as a workflow step.
+                /// This action as a procedure step.
                 #[allow(unused_imports)]
                 #module_vis use super::#step as step;
 
@@ -210,7 +210,7 @@ fn generic(
                 #trait_dispatch
             }
 
-            /// This action as a workflow step, for the workflow's payload `P`.
+            /// This action as a procedure step, for the procedure's payload `P`.
             #[must_use]
             #[allow(dead_code)]
             #module_vis fn step<P: Payloads>() -> ::cerebra::Step<P> {
@@ -281,7 +281,7 @@ fn concrete_items(concrete: &Concrete<'_>) -> TokenStream {
             ::std::boxed::Box::pin(async move { #body })
         }
 
-        /// The action as a workflow step.
+        /// The action as a procedure step.
         #[doc(hidden)]
         #[must_use]
         #[allow(dead_code)]
@@ -960,7 +960,7 @@ impl Queuing {
             }
 
             /// The dispatch options the attribute gives: its connection, its queue or else the
-            /// running workflow's, and its delay.
+            /// running procedure's, and its delay.
             #[doc(hidden)]
             fn #defaults() -> ::cerebra::DispatchOptions {
                 ::cerebra::__private::dispatch_defaults(#connection, #queue, #delay)
@@ -984,7 +984,7 @@ impl Queuing {
                 ::core::result::Result::Ok((job, options))
             }
 
-            /// The workflow step: queue the job in the root run's outbox, pushed after commit.
+            /// The procedure step: queue the job in the root run's outbox, pushed after commit.
             #[doc(hidden)]
             #[allow(dead_code)]
             fn #enqueue<'a>(

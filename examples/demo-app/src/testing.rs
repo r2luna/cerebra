@@ -1,4 +1,4 @@
-//! The application the tests run: in-memory SQLite, the `sync` queue and the memory workflow
+//! The application the tests run: in-memory SQLite, the `sync` queue and the memory procedure
 //! store, so no service is needed.
 
 use laravel::Application;

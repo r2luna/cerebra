@@ -1,0 +1,5 @@
+error: a procedure is `durable` or `queued`, not both: a durable run already advances in queue workers
+ --> tests/ui/procedure_durable_and_queued.rs:7:31
+  |
+7 | #[cerebra::procedure(durable, queued, name = "orders.place")]
+  |                               ^^^^^^

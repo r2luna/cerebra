@@ -1,8 +1,8 @@
-//! Tests of the `RegisterUser` workflow.
+//! Tests of the `RegisterUser` procedure.
 
 use laravel::testing::prelude::*;
 
-use shop_app::workflows::register_user;
+use shop_app::procedures::register_user;
 
 #[laravel::test(app = ::shop_app::testing::create)]
 async fn register_user_runs(_app: Application) -> laravel::Result<()> {

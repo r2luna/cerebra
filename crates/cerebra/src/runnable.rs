@@ -1,4 +1,4 @@
-//! What `cerebra:run` calls: a workflow or an action with its payload type erased, built only
+//! What `cerebra:run` calls: a procedure or an action with its payload type erased, built only
 //! when the payload deserializes (ADR 0007 D5).
 
 use std::marker::PhantomData;
@@ -9,14 +9,14 @@ use serde_json::Value;
 use crate::runner::{redacted, run_action_redacted, run_redacted};
 use crate::sensitive::Secrets;
 use crate::step::BoxFuture;
-use crate::{Payload, Step, Workflow};
+use crate::{Payload, Procedure, Step};
 
 /// How a target can be sent to run elsewhere, besides running now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dispatch {
-    /// `dispatch`: queued as a job (a queued workflow or action).
+    /// `dispatch`: queued as a job (a queued procedure or action).
     Queued,
-    /// `start`: a durable workflow run.
+    /// `start`: a durable procedure run.
     Durable,
 }
 
@@ -160,8 +160,8 @@ impl<P> NotDecodable<P> for &Probe<P> {}
 /// The sender of a target's payload, as the macros generate it.
 pub type Sender<P> = fn(P) -> BoxFuture<'static, laravel::Result<String>>;
 
-/// The runner of workflow `W`.
-pub fn workflow<W: Workflow>(
+/// The runner of procedure `W`.
+pub fn procedure<W: Procedure>(
     decode: fn(Value) -> laravel::Result<W::Payload>,
     dispatch: Option<(Dispatch, Sender<W::Payload>)>,
 ) -> Runner {

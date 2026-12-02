@@ -12,7 +12,7 @@ tokio::task_local! {
     /// action resumes the run that dispatched it (ADR 0004).
     static CURRENT: Option<CurrentRun>;
 
-    /// The queue of the workflow running now: queued actions without a queue of their own
+    /// The queue of the procedure running now: queued actions without a queue of their own
     /// use it, Brain's `dispatchQueued` rule (ADR 0004).
     static FALLBACK: Option<&'static str>;
 
@@ -36,7 +36,7 @@ use crate::step::BoxFuture;
 #[doc(hidden)]
 pub type Pending = Box<dyn FnOnce() -> BoxFuture<'static, laravel::Result<laravel::queue::JobId>> + Send>;
 
-/// Put `job` in the root run's outbox. A queued step only runs inside a workflow, whose root
+/// Put `job` in the root run's outbox. A queued step only runs inside a procedure, whose root
 /// run created the outbox.
 #[doc(hidden)]
 pub fn defer(job: Pending) {
@@ -57,32 +57,32 @@ fn locked(seen: &Mutex<Secrets>) -> std::sync::MutexGuard<'_, Secrets> {
     seen.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The workflow run the current code executes in.
+/// The procedure run the current code executes in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CurrentRun {
-    /// The workflow's name.
-    pub workflow: String,
-    /// The run's ID, a UUID v7. In a durable workflow, Laravel's `RunId`.
+    /// The procedure's name.
+    pub procedure: String,
+    /// The run's ID, a UUID v7. In a durable procedure, Laravel's `RunId`.
     pub run_id: Uuid,
-    /// In a durable workflow's step, an idempotency key for the running action: the same on
+    /// In a durable procedure's step, an idempotency key for the running action: the same on
     /// every try and replay of the step, and different for every other action, step and run.
     /// Pass it to a payment gateway or another API, so a try that runs again after a crash
     /// doesn't repeat the call (ADR 0005 D7).
     ///
     /// An action that is the step gets Laravel's key, `"<run id>:<step name>"`. An action of a
-    /// workflow nested in the step gets `"<step key>/<action>"`, then `#2`, `#3` when the same
+    /// procedure nested in the step gets `"<step key>/<action>"`, then `#2`, `#3` when the same
     /// action runs again in the step. `None` outside a durable step, and in a queued job, which
     /// runs outside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_key: Option<String>,
 }
 
-/// The workflow run the current code executes in, or `None` outside a workflow.
+/// The procedure run the current code executes in, or `None` outside a procedure.
 ///
 /// The value is scoped to the run's own future (a Tokio task-local), not stored in Laravel's
 /// request-wide context: another run started by the same request doesn't see it, and it's
 /// gone as soon as the run finishes or is dropped. Log lines written during a run carry the
-/// workflow and run ID through the `cerebra.workflow` tracing span instead (ADR 0003, D9).
+/// procedure and run ID through the `cerebra.procedure` tracing span instead (ADR 0003, D9).
 /// Returns `None`, without panicking, outside any application.
 #[must_use]
 pub fn current_run() -> Option<CurrentRun> {
@@ -140,7 +140,7 @@ pub(crate) fn keyed_step<F: Future>(step: String, work: F) -> impl Future<Output
     KEYS.scope(Arc::new(Mutex::new(StepKeys::new(step))), work)
 }
 
-/// The queue of the workflow running now, if it has one.
+/// The queue of the procedure running now, if it has one.
 #[doc(hidden)]
 #[must_use]
 pub fn fallback_queue() -> Option<&'static str> {
@@ -154,7 +154,7 @@ pub(crate) async fn resume<F: Future>(origin: Option<CurrentRun>, work: F) -> F:
 
 /// One run: its identity, and the run it is nested in, if any.
 pub(crate) struct Scope {
-    pub(crate) workflow: &'static str,
+    pub(crate) procedure: &'static str,
     pub(crate) run_id: Uuid,
     pub(crate) parent: Option<Uuid>,
     queue: Option<&'static str>,
@@ -166,9 +166,9 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    pub(crate) fn new(workflow: &'static str, queue: Option<&'static str>) -> Self {
+    pub(crate) fn new(procedure: &'static str, queue: Option<&'static str>) -> Self {
         Self {
-            workflow,
+            procedure,
             queue,
             run_id: Uuid::now_v7(),
             parent: current_run().map(|parent| parent.run_id),
@@ -191,7 +191,7 @@ impl Scope {
     /// Run `work` as this run: inside its span, with [`current_run`] set while `work` is polled.
     pub(crate) async fn enter<F: Future>(&self, work: F) -> F::Output {
         let run = CurrentRun {
-            workflow: self.workflow.to_owned(),
+            procedure: self.procedure.to_owned(),
             run_id: self.run_id,
             step_key: None,
         };
@@ -200,8 +200,8 @@ impl Scope {
     }
 }
 
-/// Run `work` as part of `run`: inside its span, with [`current_run`], the workflow's queue,
-/// and the secrets it has seen. A durable workflow's step calls it without an outbox, so a run
+/// Run `work` as part of `run`: inside its span, with [`current_run`], the procedure's queue,
+/// and the secrets it has seen. A durable procedure's step calls it without an outbox, so a run
 /// nested in the step is a root run of its own (ADR 0005 D8).
 pub(crate) fn within<F: Future>(
     run: CurrentRun,
@@ -209,7 +209,7 @@ pub(crate) fn within<F: Future>(
     seen: Arc<Mutex<Secrets>>,
     work: F,
 ) -> impl Future<Output = F::Output> {
-    let span = tracing::info_span!("cerebra.workflow", workflow = run.workflow.as_str(), run_id = %run.run_id);
+    let span = tracing::info_span!("cerebra.procedure", procedure = run.procedure.as_str(), run_id = %run.run_id);
     let work = FALLBACK.scope(queue, SEEN.scope(seen, work.instrument(span)));
     CURRENT.scope(Some(run), work)
 }

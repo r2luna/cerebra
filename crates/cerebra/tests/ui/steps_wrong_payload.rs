@@ -9,10 +9,10 @@ impl cerebra::Payload for Invoice {}
 #[cerebra::action]
 pub async fn send_invoice(_payload: &mut Invoice) {}
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Checkout;
 
-impl Workflow for Checkout {
+impl Procedure for Checkout {
     type Payload = Order;
 
     fn steps() -> Steps<Order> {

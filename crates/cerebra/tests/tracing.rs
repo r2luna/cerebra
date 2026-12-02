@@ -1,9 +1,9 @@
-//! The `cerebra.workflow` span, in a test binary of its own.
+//! The `cerebra.procedure` span, in a test binary of its own.
 //!
 //! tracing caches per callsite, process-wide, whether any subscriber listens. Under `cargo test`
 //! the other tests of a binary run on parallel threads and reach the span's callsite while only
 //! Laravel's default subscriber exists, so a thread-local test subscriber can miss the span
-//! (about 1 run in 20 when this test lived in `workflow.rs`). Alone in its binary, nothing races.
+//! (about 1 run in 20 when this test lived in `procedure.rs`). Alone in its binary, nothing races.
 
 #![allow(
     clippy::unused_async,
@@ -35,10 +35,10 @@ pub async fn record_run(payload: &mut Traced) {
         .push(tracing::Span::current().metadata().map(tracing::Metadata::name));
 }
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Recorded;
 
-impl Workflow for Recorded {
+impl Procedure for Recorded {
     type Payload = Traced;
 
     fn steps() -> Steps<Traced> {
@@ -74,22 +74,22 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Spans {
 }
 
 #[laravel::test(app = common::create)]
-async fn steps_run_inside_a_workflow_span(_app: Application) -> laravel::Result<()> {
+async fn steps_run_inside_a_procedure_span(_app: Application) -> laravel::Result<()> {
     let spans = Spans::default();
     let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(spans.clone()));
     tracing::callsite::rebuild_interest_cache();
     let traced = Recorded::run(Traced::default()).await?;
     assert_eq!(
         traced.spans,
-        [Some("cerebra.workflow")],
+        [Some("cerebra.procedure")],
         "the step runs inside the span"
     );
-    let expected = format!("workflow=\"{}\" run_id={} ", Recorded::NAME, traced.seen[0].run_id);
+    let expected = format!("procedure=\"{}\" run_id={} ", Recorded::NAME, traced.seen[0].run_id);
     let recorded = spans.0.lock().unwrap();
     assert!(
         recorded
             .iter()
-            .any(|(name, fields)| name == "cerebra.workflow" && *fields == expected),
+            .any(|(name, fields)| name == "cerebra.procedure" && *fields == expected),
         "{recorded:?}"
     );
     Ok(())

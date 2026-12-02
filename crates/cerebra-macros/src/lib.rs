@@ -1,7 +1,7 @@
 //! Procedural macros for [Cerebra](https://docs.rs/cerebra).
 //!
 //! Don't depend on this crate directly: use `cerebra`, which re-exports these macros as
-//! `#[cerebra::action]`, `#[cerebra::workflow]`, `#[cerebra::query]` and
+//! `#[cerebra::action]`, `#[cerebra::procedure]`, `#[cerebra::query]` and
 //! `#[derive(cerebra::Payload)]`.
 //!
 //! This file only holds the `proc_macro` entry points, which can't run outside the compiler;
@@ -14,9 +14,9 @@ use proc_macro::TokenStream;
 mod action;
 mod options;
 mod payload;
+mod procedure;
 mod query;
 mod schema;
-mod workflow;
 
 /// Turn an `async fn(payload: &mut P, ..)` into a Cerebra action.
 ///
@@ -27,12 +27,12 @@ pub fn action(attribute: TokenStream, item: TokenStream) -> TokenStream {
     finish(action::expand(attribute.into(), item.into()))
 }
 
-/// Name a workflow struct and generate its `run` and `step` functions.
+/// Name a procedure struct and generate its `run` and `step` functions.
 ///
 /// Options: `name = "stable.name"`.
 #[proc_macro_attribute]
-pub fn workflow(attribute: TokenStream, item: TokenStream) -> TokenStream {
-    finish(workflow::expand(attribute.into(), item.into()))
+pub fn procedure(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    finish(procedure::expand(attribute.into(), item.into()))
 }
 
 /// Register a query function for `cerebra:show`. The function itself is unchanged.

@@ -14,9 +14,9 @@ use laravel::config::Section;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct CerebraConfig {
-    /// A directory under `src/` for `make:workflow`, `make:action` and `make:query`, Brain's
+    /// A directory under `src/` for `make:procedure`, `make:action` and `make:query`, Brain's
     /// `root`. Unset (the default), they write the flat layout, Laravel Rust's own:
-    /// `src/workflows/`, `src/actions/`, `src/queries/` (ADR 0006 D1, ADR 0007 D2).
+    /// `src/procedures/`, `src/actions/`, `src/queries/` (ADR 0006 D1, ADR 0007 D2).
     ///
     /// `CEREBRA_ROOT=logic` gives `src/logic/actions/`, and so on. A root named like a crate the
     /// generated code imports (`cerebra`, `laravel`, `serde`) would shadow that crate in
@@ -25,17 +25,17 @@ pub struct CerebraConfig {
     #[env("CEREBRA_ROOT")]
     pub root: Option<String>,
 
-    /// Group generated files by domain: `src/cerebra/<domain>/workflows/…`.
+    /// Group generated files by domain: `src/cerebra/<domain>/procedures/…`.
     #[env("CEREBRA_USE_DOMAINS", default = false)]
     pub use_domains: bool,
 
-    /// Add the type's suffix to generated names, such as `RegisterUserWorkflow`.
+    /// Add the type's suffix to generated names, such as `RegisterUserProcedure`.
     #[env("CEREBRA_USE_SUFFIX", default = false)]
     pub use_suffix: bool,
 
-    /// The suffix of generated workflows, with `use_suffix`.
-    #[env("CEREBRA_WORKFLOW_SUFFIX", default = "Workflow")]
-    pub workflow_suffix: String,
+    /// The suffix of generated procedures, with `use_suffix`.
+    #[env("CEREBRA_PROCEDURE_SUFFIX", default = "Procedure")]
+    pub procedure_suffix: String,
 
     /// The suffix of generated actions, with `use_suffix`.
     #[env("CEREBRA_ACTION_SUFFIX", default = "Action")]
@@ -73,7 +73,7 @@ mod tests {
             root: root.map(ToOwned::to_owned),
             use_domains: false,
             use_suffix: false,
-            workflow_suffix: String::new(),
+            procedure_suffix: String::new(),
             action_suffix: String::new(),
             query_suffix: String::new(),
             log: false,

@@ -43,10 +43,10 @@ pub struct SignUp {
 #[cerebra::action]
 pub async fn create_account(_payload: &mut SignUp) {}
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Register;
 
-impl Workflow for Register {
+impl Procedure for Register {
     type Payload = SignUp;
 
     fn steps() -> Steps<SignUp> {
@@ -54,7 +54,7 @@ impl Workflow for Register {
     }
 }
 
-/// Parses the payload from the request and runs the workflow: the custom rule rejects the
+/// Parses the payload from the request and runs the procedure: the custom rule rejects the
 /// token, quoting it, and the email rule rejects an invalid email.
 async fn store(request: Request) -> laravel::Result<&'static str> {
     Register::run(request.parse::<SignUp>()?).await?;

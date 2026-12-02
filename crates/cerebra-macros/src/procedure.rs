@@ -1,4 +1,4 @@
-//! `#[cerebra::workflow]`.
+//! `#[cerebra::procedure]`.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -7,13 +7,13 @@ use syn::{Item, ItemStruct};
 use crate::options;
 
 pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let options = options::parse(attribute, &["name", "queue", "queued!", "durable!"], "workflow")?;
+    let options = options::parse(attribute, &["name", "queue", "queued!", "durable!"], "procedure")?;
     let structure = match syn::parse2::<Item>(item)? {
         Item::Struct(structure) => structure,
         other => {
             return Err(syn::Error::new_spanned(
                 other,
-                "`#[cerebra::workflow]` goes on a struct, such as `pub struct RegisterUserWorkflow;`",
+                "`#[cerebra::procedure]` goes on a struct, such as `pub struct RegisterUserProcedure;`",
             ));
         }
     };
@@ -21,7 +21,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     if !generics.params.is_empty() || generics.where_clause.is_some() {
         return Err(syn::Error::new_spanned(
             generics,
-            "a workflow can't be generic: it has one concrete payload type (ADR 0001)",
+            "a procedure can't be generic: it has one concrete payload type (ADR 0001)",
         ));
     }
     let explicit_name = options.value("name").map(options::string).transpose()?;
@@ -35,7 +35,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
             ::core::stringify!(#ident)
         ))
     };
-    let payload = quote!(<#ident as ::cerebra::Workflow>::Payload);
+    let payload = quote!(<#ident as ::cerebra::Procedure>::Payload);
     let queue_const = options::option_tokens(queue.as_ref());
     let (job_items, job_name) = if options.flag("queued").is_some() {
         dispatchable(ident, &payload, explicit_name.as_ref(), queue.as_ref())
@@ -65,7 +65,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
         #runner
 
         impl #ident {
-            /// The workflow's stable name, used in events, logs and `cerebra:show`.
+            /// The procedure's stable name, used in events, logs and `cerebra:show`.
             pub const NAME: &'static str = <Self as ::cerebra::__private::Named>::NAME;
 
             /// Run every step now, in order, inside one database transaction.
@@ -75,26 +75,26 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
             /// Returns `cerebra::Error::InvalidPayload` when the payload fails validation, and
             /// otherwise the first error a step returns, after rolling the transaction back.
             pub async fn run(payload: #payload) -> ::laravel::Result<#payload> {
-                ::cerebra::__private::run_workflow::<Self>(payload).await
+                ::cerebra::__private::run_procedure::<Self>(payload).await
             }
 
-            /// This workflow as a step of another workflow with the same payload.
+            /// This procedure as a step of another procedure with the same payload.
             #[must_use]
             pub fn step() -> ::cerebra::Step<#payload> {
                 ::cerebra::Step::__new(
                     <Self as ::cerebra::__private::Named>::NAME,
-                    ::cerebra::StepKind::Workflow,
+                    ::cerebra::StepKind::Procedure,
                     ::cerebra::__private::nested::<Self>,
                 )
                 .__flatten(
-                    <Self as ::cerebra::Workflow>::steps,
+                    <Self as ::cerebra::Procedure>::steps,
                     <Self as ::cerebra::__private::Named>::QUEUE,
                 )
             }
         }
 
         ::cerebra::__private::inventory::submit! {
-            ::cerebra::registry::WorkflowInfo {
+            ::cerebra::registry::ProcedureInfo {
                 name: ::core::stringify!(#ident),
                 path: <#ident as ::cerebra::__private::Named>::NAME,
                 module: ::core::module_path!(),
@@ -111,9 +111,9 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     })
 }
 
-/// The function `cerebra:run` gets the workflow's runner from: `None` when the payload doesn't
+/// The function `cerebra:run` gets the procedure's runner from: `None` when the payload doesn't
 /// deserialize, which autoref specialization decides here, where the payload type is known
-/// (ADR 0007). A queued workflow can also be dispatched, and a durable one started.
+/// (ADR 0007). A queued procedure can also be dispatched, and a durable one started.
 fn runner(ident: &syn::Ident, payload: &TokenStream, queued: bool, durable: bool) -> TokenStream {
     let name = format_ident!("__cerebra_runner_{ident}");
     let send = if durable {
@@ -145,12 +145,12 @@ fn runner(ident: &syn::Ident, payload: &TokenStream, queued: bool, durable: bool
             #[allow(unused_imports)]
             use ::cerebra::__private::{Decodable as _, NotDecodable as _};
             let decode = (&::cerebra::__private::Probe::<#payload>::new()).decoder()?;
-            ::core::option::Option::Some(::cerebra::__private::workflow_runner::<#ident>(decode, #dispatch))
+            ::core::option::Option::Some(::cerebra::__private::procedure_runner::<#ident>(decode, #dispatch))
         }
     }
 }
 
-/// `#[cerebra::workflow(queued)]`: the whole workflow as one job (ADR 0004). Opt-in, since
+/// `#[cerebra::procedure(queued)]`: the whole procedure as one job (ADR 0004). Opt-in, since
 /// the payload must then serialize, which many payloads don't. Returns the items and the
 /// registry's job name.
 fn dispatchable(
@@ -167,7 +167,7 @@ fn dispatchable(
     if let Some(queue) = queue {
         job_options.push(quote!(queue = #queue));
     }
-    let job_doc = format!("The job that runs the [`{ident}`] workflow in a worker.");
+    let job_doc = format!("The job that runs the [`{ident}`] procedure in a worker.");
     let items = quote! {
         #[doc = #job_doc]
         #[derive(::laravel::queue::Queueable)]
@@ -184,7 +184,7 @@ fn dispatchable(
         }
 
         impl #ident {
-            /// Validate the payload and queue the whole workflow as one job, on the workflow's
+            /// Validate the payload and queue the whole procedure as one job, on the procedure's
             /// queue; a worker runs it like `run`.
             ///
             /// # Errors
@@ -192,7 +192,7 @@ fn dispatchable(
             /// Returns `cerebra::Error::InvalidPayload` when the payload fails validation, and
             /// otherwise the queue's error.
             pub async fn dispatch(payload: #payload) -> ::laravel::Result<::cerebra::JobId> {
-                ::cerebra::__private::dispatch_workflow::<Self, _, _>(payload, |payload| {
+                ::cerebra::__private::dispatch_procedure::<Self, _, _>(payload, |payload| {
                     ::core::future::IntoFuture::into_future(#job { payload: ::cerebra::Stored(payload) }.dispatch())
                 })
                 .await
@@ -205,7 +205,7 @@ fn dispatchable(
     )
 }
 
-/// `#[cerebra::workflow(durable)]`, Brain's `$chain = true`: a concrete Laravel workflow, the
+/// `#[cerebra::procedure(durable)]`, Brain's `$chain = true`: a concrete Laravel workflow, the
 /// adapter, whose `handle` runs every step as a recorded step of a Laravel run (ADR 0005 D1).
 /// Laravel finds a run's workflow by name, so the name must be explicit and stable.
 fn durable(
@@ -219,22 +219,22 @@ fn durable(
     if let Some(queued) = options.flag("queued") {
         return Err(syn::Error::new_spanned(
             queued,
-            "a workflow is `durable` or `queued`, not both: a durable run already advances in queue workers",
+            "a procedure is `durable` or `queued`, not both: a durable run already advances in queue workers",
         ));
     }
     let Some(name) = name else {
         return Err(syn::Error::new_spanned(
             flag,
-            "a durable workflow needs a stable name, such as `#[cerebra::workflow(durable, name = \"users.register\")]`: \
+            "a durable procedure needs a stable name, such as `#[cerebra::procedure(durable, name = \"users.register\")]`: \
              Laravel finds a run's workflow by name, so a run in flight would be lost if the type moved",
         ));
     };
-    let adapter = format_ident!("{ident}Durable");
+    let adapter = format_ident!("{ident}Workflow");
     let mut workflow_options = vec![quote!(name = #name)];
     if let Some(queue) = queue {
         workflow_options.push(quote!(queue = #queue));
     }
-    let doc = format!("The Laravel workflow that runs the [`{ident}`] workflow durably, step by step.");
+    let doc = format!("The Laravel workflow that runs the [`{ident}`] procedure durably, step by step.");
     Ok(quote! {
         #[doc = #doc]
         #[derive(::laravel::queue::Queueable)]
@@ -298,7 +298,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_workflow_gets_a_name_run_and_step() {
+    fn a_procedure_gets_a_name_run_and_step() {
         let output = expand(
             quote!(),
             quote!(
@@ -309,7 +309,7 @@ mod tests {
         .to_string();
         assert!(output.contains(":: core :: module_path ! ()"), "{output}");
         assert!(output.contains("pub async fn run"), "{output}");
-        assert!(output.contains("StepKind :: Workflow"), "{output}");
+        assert!(output.contains("StepKind :: Procedure"), "{output}");
 
         let named = expand(
             quote!(name = "users.register"),
@@ -326,9 +326,9 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_workflow_gets_a_job_and_dispatch() {
+    fn a_queued_procedure_gets_a_job_and_dispatch() {
         let output = expand(
-            quote!(queued, queue = "workflows", name = "orders.place"),
+            quote!(queued, queue = "procedures", name = "orders.place"),
             quote!(
                 struct Place;
             ),
@@ -337,11 +337,11 @@ mod tests {
         .to_string();
         assert!(output.contains("pub struct PlaceJob"), "{output}");
         assert!(
-            output.contains("job (name = \"orders.place\" , queue = \"workflows\")"),
+            output.contains("job (name = \"orders.place\" , queue = \"procedures\")"),
             "{output}"
         );
         assert!(output.contains("pub async fn dispatch"), "{output}");
-        assert!(output.contains("const QUEUE : :: core :: option :: Option < & 'static str > = :: core :: option :: Option :: Some (\"workflows\")"), "{output}");
+        assert!(output.contains("const QUEUE : :: core :: option :: Option < & 'static str > = :: core :: option :: Option :: Some (\"procedures\")"), "{output}");
         let plain = expand(
             quote!(queued),
             quote!(
@@ -354,18 +354,18 @@ mod tests {
     }
 
     #[test]
-    fn a_durable_workflow_gets_an_adapter_and_start() {
+    fn a_durable_procedure_gets_an_adapter_and_start() {
         let output = expand(
-            quote!(durable, name = "orders.place", queue = "workflows"),
+            quote!(durable, name = "orders.place", queue = "procedures"),
             quote!(
                 struct Place;
             ),
         )
         .unwrap()
         .to_string();
-        assert!(output.contains("pub struct PlaceDurable"), "{output}");
+        assert!(output.contains("pub struct PlaceWorkflow"), "{output}");
         assert!(
-            output.contains("workflow (name = \"orders.place\" , queue = \"workflows\")"),
+            output.contains("workflow :: workflow (name = \"orders.place\" , queue = \"procedures\")"),
             "{output}"
         );
         assert!(output.contains("drive_durable :: < Place >"), "{output}");
@@ -382,7 +382,10 @@ mod tests {
         )
         .unwrap()
         .to_string();
-        assert!(plain.contains("workflow (name = \"orders.place\")"), "{plain}");
+        assert!(
+            plain.contains("workflow :: workflow (name = \"orders.place\")"),
+            "{plain}"
+        );
         let not_durable = expand(
             quote!(),
             quote!(
@@ -395,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_workflows_have_actionable_errors() {
+    fn invalid_procedures_have_actionable_errors() {
         for (attribute, item, expected) in [
             (
                 quote!(retries = 3),

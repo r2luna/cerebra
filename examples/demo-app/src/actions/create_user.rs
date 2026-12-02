@@ -3,7 +3,7 @@
 use laravel::model::create;
 
 use crate::models::User;
-use crate::workflows::register_user::RegisterUserPayload;
+use crate::procedures::register_user::RegisterUserPayload;
 
 /// Creates the user, hashing the password, and keeps its ID for the next steps.
 ///

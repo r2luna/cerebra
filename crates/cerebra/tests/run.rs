@@ -49,10 +49,10 @@ pub async fn create_account(payload: &mut SignUp) -> laravel::Result<()> {
 #[cerebra::action(queued)]
 pub async fn send_welcome(_payload: &SignUp) {}
 
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Register;
 
-impl Workflow for Register {
+impl Procedure for Register {
     type Payload = SignUp;
 
     fn steps() -> Steps<SignUp> {
@@ -60,10 +60,10 @@ impl Workflow for Register {
     }
 }
 
-#[cerebra::workflow(durable, name = "run.onboard")]
+#[cerebra::procedure(durable, name = "run.onboard")]
 pub struct Onboard;
 
-impl Workflow for Onboard {
+impl Procedure for Onboard {
     type Payload = SignUp;
 
     fn steps() -> Steps<SignUp> {
@@ -72,10 +72,10 @@ impl Workflow for Onboard {
 }
 
 /// No schema: the payload is `()`, asked for as JSON.
-#[cerebra::workflow]
+#[cerebra::procedure]
 pub struct Ping;
 
-impl Workflow for Ping {
+impl Procedure for Ping {
     type Payload = ();
 
     fn steps() -> Steps<()> {
@@ -164,7 +164,7 @@ fn app() -> Application {
 /// A target's identity in the picker: its kind and its path.
 fn target(path: &str) -> String {
     let kind = if [Register::NAME, Onboard::NAME, Ping::NAME].contains(&path) {
-        "workflow"
+        "procedure"
     } else {
         "action"
     };
@@ -241,9 +241,9 @@ async fn a_queued_action_is_dispatched(app: Application) {
     assert!(history.contains("\"mode\": \"queued\""), "{history}");
 }
 
-/// A durable workflow can be started.
+/// A durable procedure can be started.
 #[laravel::test(app = app)]
-async fn a_durable_workflow_is_started(app: Application) {
+async fn a_durable_procedure_is_started(app: Application) {
     let workflows = laravel::workflow::fake();
     sign_up(
         app.command("cerebra:run")
@@ -255,7 +255,7 @@ async fn a_durable_workflow_is_started(app: Application) {
     .await
     .assert_successful()
     .assert_error_output_contains("Onboard::start(..)");
-    workflows.assert_started_times::<OnboardDurable>(1);
+    workflows.assert_started_times::<OnboardWorkflow>(1);
 }
 
 /// "fills optional properties when accepted", "catches exceptions and displays error
@@ -283,10 +283,10 @@ async fn a_failure_is_redacted_and_not_saved(app: Application) {
     assert_eq!(history(), None);
 }
 
-/// The same failure in a workflow: `cerebra:run` shows the run's error redacted with every
+/// The same failure in a procedure: `cerebra:run` shows the run's error redacted with every
 /// secret the run saw.
 #[laravel::test(app = app)]
-async fn a_failing_workflow_is_redacted(app: Application) {
+async fn a_failing_procedure_is_redacted(app: Application) {
     let result = app
         .command("cerebra:run")
         .expects_choice("What do you want to run?", target(Register::NAME))
@@ -472,9 +472,9 @@ async fn a_payload_without_fields_is_json(app: Application) {
     let opaque = actions.iter().find(|action| action.path == opaque::NAME).unwrap();
     assert!((opaque.runner)().is_none(), "Opaque doesn't deserialize");
     assert!((opaque.fields)().is_none());
-    let register = cerebra::registry::workflows()
+    let register = cerebra::registry::procedures()
         .into_iter()
-        .find(|workflow| workflow.path == Register::NAME)
+        .find(|procedure| procedure.path == Register::NAME)
         .unwrap();
     assert!((register.runner)().is_some_and(|runner| runner.dispatch().is_none()));
 }
@@ -589,7 +589,7 @@ async fn a_rerun_keeps_the_recorded_sensitive_fields(app: Application) {
 async fn a_rerun_in_a_mode_the_target_lost_is_refused(app: Application) {
     recorded(&serde_json::json!([{
         "target": Register::NAME,
-        "kind": "workflow",
+        "kind": "procedure",
         "mode": "queued",
         "payload": {},
         "timestamp": "2026-01-01 00:00:00"

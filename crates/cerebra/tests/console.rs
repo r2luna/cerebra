@@ -1,4 +1,4 @@
-//! `make:workflow`, `make:action`, `make:query` and `cerebra:show` (ADR 0007), ported from PHP
+//! `make:procedure`, `make:action`, `make:query` and `cerebra:show` (ADR 0007), ported from PHP
 //! Brain's `BaseCommandTest`, `ShowBrainCommandTest`, `PrinterTest` and `BrainMapTest` where
 //! they apply. `tests/generated.rs` proves the generated code compiles.
 
@@ -18,17 +18,17 @@ use laravel::testing::prelude::*;
 // ------------------------------------------------------------------ fixtures
 
 pub mod billing {
-    pub mod workflows {
+    pub mod procedures {
         use cerebra::prelude::*;
 
         use crate::billing::actions::{charge_card, notify};
         use crate::billing::payload::Order;
 
-        /// A nested workflow.
-        #[cerebra::workflow]
+        /// A nested procedure.
+        #[cerebra::procedure]
         pub struct Receipt;
 
-        impl Workflow for Receipt {
+        impl Procedure for Receipt {
             type Payload = Order;
 
             fn steps() -> Steps<Order> {
@@ -36,11 +36,11 @@ pub mod billing {
             }
         }
 
-        /// A queued workflow.
-        #[cerebra::workflow(queued)]
+        /// A queued procedure.
+        #[cerebra::procedure(queued)]
         pub struct Batch;
 
-        impl Workflow for Batch {
+        impl Procedure for Batch {
             type Payload = Order;
 
             fn steps() -> Steps<Order> {
@@ -48,10 +48,10 @@ pub mod billing {
             }
         }
 
-        #[cerebra::workflow(durable, name = "console.checkout")]
+        #[cerebra::procedure(durable, name = "console.checkout")]
         pub struct Checkout;
 
-        impl Workflow for Checkout {
+        impl Procedure for Checkout {
             type Payload = Order;
 
             fn steps() -> Steps<Order> {
@@ -113,7 +113,7 @@ pub mod crm {
     }
 }
 
-/// Outside the `workflows`/`actions`/`queries` layout: no domain.
+/// Outside the `procedures`/`actions`/`queries` layout: no domain.
 #[cerebra::action]
 pub async fn audit(_order: &mut billing::payload::Order) {}
 
@@ -184,17 +184,17 @@ fn without_a_crate_root() -> Application {
 /// BaseCommandTest: by default the file goes in the kind's directory under `src/`, Laravel
 /// Rust's flat layout, and every module on the way is declared.
 #[laravel::test(app = app)]
-async fn make_workflow_creates_the_file_and_declares_its_modules(app: Application) {
-    app.command("make:workflow RegisterUser")
+async fn make_procedure_creates_the_file_and_declares_its_modules(app: Application) {
+    app.command("make:procedure RegisterUser")
         .await
         .assert_successful()
-        .assert_error_output_contains("Created src/workflows/register_user.rs")
+        .assert_error_output_contains("Created src/procedures/register_user.rs")
         .assert_error_output_contains("Declared the module in src/lib.rs");
-    let file = read("src/workflows/register_user.rs").unwrap();
+    let file = read("src/procedures/register_user.rs").unwrap();
     assert!(file.contains("pub struct RegisterUser;"), "{file}");
     assert!(file.contains("pub struct RegisterUserPayload {}"), "{file}");
-    assert_eq!(read("src/lib.rs").unwrap(), "pub mod models;\npub mod workflows;\n");
-    assert_eq!(read("src/workflows/mod.rs").unwrap(), "pub mod register_user;\n");
+    assert_eq!(read("src/lib.rs").unwrap(), "pub mod models;\npub mod procedures;\n");
+    assert_eq!(read("src/procedures/mod.rs").unwrap(), "pub mod register_user;\n");
     assert_eq!(read("tests/register_user.rs"), None, "no test without --test");
 }
 
@@ -367,14 +367,14 @@ async fn a_missing_name_is_asked_for(app: Application) {
 #[laravel::test(app = with_domains)]
 async fn a_missing_domain_is_asked_for(app: Application) {
     write("src/billing/actions/mod.rs", "");
-    app.command("make:workflow Checkout")
+    app.command("make:procedure Checkout")
         .expects_question("What domain does it belong to?", "Billing")
         .await
         .assert_successful();
-    assert!(read("src/billing/workflows/checkout.rs").is_some());
+    assert!(read("src/billing/procedures/checkout.rs").is_some());
     assert_eq!(
         read("src/billing/mod.rs").unwrap(),
-        "pub mod workflows;\n",
+        "pub mod procedures;\n",
         "the existing directory had no declaration yet"
     );
     app.command("make:query revenue billing").await.assert_successful();
@@ -384,26 +384,26 @@ async fn a_missing_domain_is_asked_for(app: Application) {
 /// Without a terminal, a prompt without a default fails cleanly (`PromptError::NonInteractive`).
 #[laravel::test(app = with_domains)]
 async fn a_prompt_without_an_answer_fails(app: Application) {
-    app.command("make:workflow Checkout --no-interaction")
+    app.command("make:procedure Checkout --no-interaction")
         .await
         .assert_failed()
         .assert_error_output_contains("interactive");
-    assert!(read("src/workflows").is_none());
+    assert!(read("src/procedures").is_none());
 }
 
 /// `use_suffix` adds the type's suffix once (Brain's `getNameInput`).
 #[laravel::test(app = with_suffix)]
 async fn the_suffix_is_added_once(app: Application) {
-    app.command("make:workflow Checkout").await.assert_successful();
-    app.command("make:workflow PaymentWorkflow").await.assert_successful();
+    app.command("make:procedure Checkout").await.assert_successful();
+    app.command("make:procedure PaymentProcedure").await.assert_successful();
     app.command("make:action charge").await.assert_successful();
     app.command("make:query Totals").await.assert_successful();
     assert!(
-        read("src/workflows/checkout_workflow.rs")
+        read("src/procedures/checkout_procedure.rs")
             .unwrap()
-            .contains("pub struct CheckoutWorkflow;")
+            .contains("pub struct CheckoutProcedure;")
     );
-    assert!(read("src/workflows/payment_workflow.rs").is_some());
+    assert!(read("src/procedures/payment_procedure.rs").is_some());
     assert!(
         read("src/actions/charge_action.rs")
             .unwrap()
@@ -416,7 +416,7 @@ async fn the_suffix_is_added_once(app: Application) {
 async fn invalid_names_are_refused(app: Application) {
     for command in [
         "make:action type",
-        "make:workflow 1st",
+        "make:procedure 1st",
         "make:query 'a b!'",
         "make:query users --model 9",
     ] {
@@ -445,8 +445,8 @@ async fn show_lists_every_item(app: Application) {
     result.assert_successful();
     let output = result.output();
     for expected in [
-        "FLOW  Checkout ",
-        "FLOW  Receipt ",
+        "PROC  Checkout ",
+        "PROC  Receipt ",
         "ACTN  charge_card ",
         "ACTN  notify ",
         "QERY  find_customers ",
@@ -455,7 +455,7 @@ async fn show_lists_every_item(app: Application) {
     }
     let checkout = output.lines().find(|line| line.contains("Checkout")).unwrap();
     assert!(checkout.ends_with(" durable"), "{checkout}");
-    let batch = output.lines().find(|line| line.contains("FLOW  Batch")).unwrap();
+    let batch = output.lines().find(|line| line.contains("PROC  Batch")).unwrap();
     assert!(batch.ends_with(" queued"), "{batch}");
     let notify = output.lines().find(|line| line.contains("ACTN  notify")).unwrap();
     assert!(notify.ends_with(" queued"), "{notify}");
@@ -469,14 +469,14 @@ async fn show_lists_every_item(app: Application) {
     );
 }
 
-/// PrinterTest "-v": each workflow's steps, nested workflows expanded.
+/// PrinterTest "-v": each procedure's steps, nested procedures expanded.
 #[laravel::test(app = app)]
 async fn show_lists_steps_with_v(app: Application) {
-    let result = app.command("cerebra:show -v --workflows").await;
+    let result = app.command("cerebra:show -v --procedures").await;
     let output = result.output();
     assert!(output.contains("1. A charge_card"), "{output}");
     assert!(output.contains("2. A notify"), "{output}");
-    assert!(output.contains("3. W Receipt"), "{output}");
+    assert!(output.contains("3. P Receipt"), "{output}");
     let nested = output.lines().filter(|line| line.contains("1. A notify")).count();
     assert_eq!(
         nested, 3,
@@ -496,13 +496,13 @@ async fn show_lists_fields_with_vv(app: Application) {
     assert!(output.contains("→ name: &str"), "{output}");
 }
 
-/// PrinterTest "filtering": by kind, by name (a workflow stays when a step matches), by domain.
+/// PrinterTest "filtering": by kind, by name (a procedure stays when a step matches), by domain.
 #[laravel::test(app = with_domains)]
 async fn show_filters(app: Application) {
     let all = app.command("cerebra:show").await.output().to_owned();
     assert!(all.contains("  BILLING"), "{all}");
     assert!(all.contains("  CRM"), "{all}");
-    assert!(all.contains("├── FLOW  Checkout"), "{all}");
+    assert!(all.contains("├── PROC  Checkout"), "{all}");
     assert!(all.contains("└── QERY  find_customers"), "{all}");
     assert!(
         all.contains("├── QERY  revenue"),
@@ -512,16 +512,16 @@ async fn show_filters(app: Application) {
 
     let queries = app.command("cerebra:show -Q").await.output().to_owned();
     assert!(
-        queries.contains("QERY  find_customers") && !queries.contains("FLOW"),
+        queries.contains("QERY  find_customers") && !queries.contains("PROC"),
         "{queries}"
     );
 
     let filtered = app
-        .command("cerebra:show --workflows --filter=charge")
+        .command("cerebra:show --procedures --filter=charge")
         .await
         .output()
         .to_owned();
-    assert!(filtered.contains("FLOW  Checkout"), "a step matches: {filtered}");
+    assert!(filtered.contains("PROC  Checkout"), "a step matches: {filtered}");
     assert!(filtered.contains("1. A charge_card"), "{filtered}");
     assert!(!filtered.contains("notify"), "only the matching steps: {filtered}");
     assert!(!filtered.contains("Receipt"), "{filtered}");
