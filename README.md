@@ -430,6 +430,9 @@ fn main() {
   `cerebra::Stored<P>`, which encrypts each sensitive value with your `APP_KEY`.
 - The sensitive keys belong to the payload type, so every workflow and action that uses the
   payload treats them the same.
+- A struct nested in a payload that derives `cerebra::Payload` too has its own sensitive fields
+  collected for redaction, even one marked `#[serde(skip_serializing)]`; so are those inside the
+  standard containers (`Option`, `Vec`, `Box`, arrays, sets, map values) (ADR 0009 D5).
 
 ## Events and logging
 
@@ -505,7 +508,11 @@ Each generator writes the file, with names in Rust's case: `src/workflows/regist
 holds `RegisterUser`, `src/actions/create_user.rs` holds `create_user`.
 
 - **Modules:** it declares every module on the way in `src/lib.rs` and the parent `mod.rs`
-  files.
+  files. It follows your layout as rustc does: a module at another `#[path = ".."]`, and an
+  inline `mod x { .. }` (with or without `#[path]`), whose block gets the declaration. A new
+  declaration never splits an item from its attributes. It refuses, saying why, only what it
+  can't follow safely: a module declared twice under `#[cfg]`, a path set with `cfg_attr` or
+  not written as a string literal, or a path that leaves the crate, symbolic links included.
 - **Prompts:** it asks for a missing name, and for a missing domain with `CEREBRA_USE_DOMAINS`.
 - **Safety:** it never overwrites a file. If anything fails, it leaves the crate as it was.
 - **`--test`** adds a test in `tests/`.
@@ -524,6 +531,10 @@ laravel cerebra:show -vv             # with each payload's fields
 laravel cerebra:show --workflows --filter=user --domain=billing
 ```
 
+Items in a subdirectory of `workflows`, `actions` or `queries`, such as
+`src/billing/actions/refunds/partial_refund.rs`, are grouped under it (`REFUNDS`), after the
+domain's other items, as Brain's printer does.
+
 ### Running workflows and actions
 
 `cerebra:run` asks what to run, prompts for each field of its payload (without echo for
@@ -533,6 +544,31 @@ durable run:
 ```shell
 laravel cerebra:run
 laravel cerebra:run --rerun          # pick a previous run; sensitive fields are asked again
+```
+
+A field that holds a model's key can be picked by searching the model's table, as Brain's
+`brain:run` does for a model property. Mark it `#[payload(model = User)]`: `cerebra:run` asks
+for a search term, shows up to ten rows matching the model's `name`, `title` or `email`
+column (else its key), ignoring case on every database, and puts the chosen row's key in the
+field. A sensitive field can't be a model picker: its term and the keys would be shown.
+
+```rust
+use serde::{Deserialize, Serialize};
+
+#[laravel::model::model]
+pub struct User {
+    pub id: i64,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, laravel::validation::Validate, cerebra::Payload)]
+pub struct AssignTicket {
+    #[payload(model = User)]
+    pub user_id: i64,
+    pub subject: String,
+}
+
+fn main() {}
 ```
 
 Runs are kept in `storage/cerebra/history.json`, without any sensitive value. Fields that
@@ -611,7 +647,9 @@ These are recorded, with their reasons, in [`docs/adr/`](docs/adr):
   `sqlite`, `postgres` and `mysql` features exist for building it alone
   ([upstream](docs/upstream/laravel-rust-database-feature.md)).
 - **Sensitive values:**
-  - a `SensitiveString` passed as a route parameter or a query binding uses its real value;
+  - a `SensitiveString` passed as a route parameter or a query binding uses its real value:
+    Laravel's `Validate` only accepts it through `#[derive(Newtype)]`, which generates both
+    (ADR 0009 D4);
   - a short secret, such as a `Sensitive<u8>`, redacts every occurrence of it in a message;
   - the key `$cerebra_sensitive` is reserved in stored payloads (ADR 0002).
 - **Queued actions:** a queued workflow's job is still `<Workflow>Job`, next to the workflow;
@@ -624,10 +662,11 @@ These are recorded, with their reasons, in [`docs/adr/`](docs/adr):
 - **Old input:** an invalid browser form gets the payload's non-sensitive fields as old input,
   not the raw form, and an application's `dont_flash` list doesn't apply to it (ADR 0006).
 - **Console** (ADR 0007):
-  - `cerebra:show` finds domains from module paths;
+  - `cerebra:show` finds domains and groups from module paths (ADR 0009 D1);
   - `cerebra:run` asks for anything that isn't a scalar or a string as JSON, and only offers
     payloads that implement `Deserialize`;
-  - the generators refuse inline and `#[path]` modules.
+  - the generators refuse a module declared under `#[cfg]` variants or a `cfg_attr` path
+    (ADR 0009 D2).
 
 ## Coming from Brain
 

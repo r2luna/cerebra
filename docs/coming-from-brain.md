@@ -259,8 +259,14 @@ fn main() {}
   `src/lib.rs`, so it is written as `<name>_app`.
 - **Generated names follow Rust's case**: `snake_case` files and functions, `PascalCase`
   structs.
-- **The generators declare the modules they create**, and refuse to write a file that Rust
-  wouldn't load, such as under an inline module.
+- **The generators declare the modules they create**, following `#[path]` and inline modules
+  as rustc does, and refuse only a layout that depends on the build (ADR 0009).
+- **`cerebra:show` groups by subdirectory** as Brain's printer does. A file named after its item
+  isn't a group, so `actions/refunds/partial_refund.rs` is in `REFUNDS`, and so is an action of
+  `actions/refunds.rs` that isn't named `refunds`.
+- **A model property becomes `#[payload(model = User)]` on a key field.** `cerebra:run` searches
+  the table, then offers the rows found, since Laravel Rust's console has no live search
+  (ADR 0009).
 - **`cerebra:show` marks durable workflows `durable`** where Brain says `chained`, and lists
   a workflow's fields once at `-vv`, since its steps share them.
 - **`cerebra:run` decodes the payload before showing it**, and never writes a sensitive value

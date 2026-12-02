@@ -115,6 +115,7 @@ pub(crate) fn fields(input: &DeriveInput, sensitive: &[String]) -> syn::Result<T
     };
     let container = serde(&input.attrs)?;
     let mut described = Vec::new();
+    let mut searches = Vec::new();
     match &data.fields {
         Fields::Named(named) => {
             for field in &named.named {
@@ -136,12 +137,43 @@ pub(crate) fn fields(input: &DeriveInput, sensitive: &[String]) -> syn::Result<T
                 let type_name = ty.to_token_stream().to_string();
                 let is_sensitive = sensitive.contains(&ident);
                 let optional = options.default || container.default || is_option(ty);
+                let marked = model(&field.attrs)?;
+                if let Some(model) = &marked
+                    && is_sensitive
+                {
+                    return Err(syn::Error::new_spanned(
+                        model,
+                        "a sensitive field can't use the model picker: its search term and the matching keys \
+                         would be shown; `cerebra:run` asks for it without echo instead",
+                    ));
+                }
+                let model = if let Some(model) = marked {
+                    let search = quote::format_ident!("__cerebra_search_{ident}");
+                    let model_name = model.to_token_stream().to_string().replace(' ', "");
+                    searches.push(quote! {
+                        fn #search(
+                            term: ::std::string::String,
+                        ) -> ::cerebra::BoxFuture<
+                            'static,
+                            ::laravel::Result<::std::vec::Vec<::cerebra::registry::Found>>,
+                        > {
+                            ::cerebra::__private::search_model::<#model>(<#model>::query(), &term)
+                        }
+                    });
+                    quote!(::core::option::Option::Some(::cerebra::registry::ModelInfo {
+                        name: #model_name,
+                        search: #search,
+                    }))
+                } else {
+                    quote!(::core::option::Option::None)
+                };
                 described.push(quote! {
                     ::cerebra::registry::FieldInfo {
                         name: #name,
                         ty: #type_name,
                         sensitive: #is_sensitive,
                         optional: #optional,
+                        model: #model,
                     }
                 });
             }
@@ -149,7 +181,31 @@ pub(crate) fn fields(input: &DeriveInput, sensitive: &[String]) -> syn::Result<T
         // A unit struct decodes from `null`, not from an object of fields.
         Fields::Unit | Fields::Unnamed(_) => return Ok(none),
     }
-    Ok(quote!(::core::option::Option::Some(&[#(#described),*])))
+    Ok(quote! {{
+        #(#searches)*
+        const FIELDS: &[::cerebra::registry::FieldInfo] = &[#(#described),*];
+        ::core::option::Option::Some(FIELDS)
+    }})
+}
+
+/// The model of `#[payload(model = path::Model)]` on a field: the field holds that model's key,
+/// which `cerebra:run` picks by searching (ADR 0009 D3).
+fn model(attributes: &[Attribute]) -> syn::Result<Option<syn::Path>> {
+    let mut found = None;
+    for attribute in attributes
+        .iter()
+        .filter(|attribute| attribute.path().is_ident("payload"))
+    {
+        attribute.parse_nested_meta(|meta| {
+            if meta.path.is_ident("model") {
+                found = Some(meta.value()?.parse::<syn::Path>()?);
+                Ok(())
+            } else {
+                Err(meta.error("unknown `#[payload]` field option: expected `model = Model`"))
+            }
+        })?;
+    }
+    Ok(found)
 }
 
 fn is_option(ty: &Type) -> bool {
@@ -166,6 +222,53 @@ mod tests {
         let input: DeriveInput = syn::parse2(item).unwrap();
         let sensitive: Vec<String> = sensitive.iter().map(ToString::to_string).collect();
         fields(&input, &sensitive).unwrap().to_string()
+    }
+
+    #[test]
+    fn a_model_field_gets_a_search() {
+        let output = schema(
+            quote!(
+                struct Assign {
+                    #[payload(model = crate::models::User)]
+                    user_id: i64,
+                    note: String,
+                }
+            ),
+            &[],
+        );
+        assert!(output.contains("fn __cerebra_search_user_id (term"), "{output}");
+        assert!(
+            output.contains(
+                "search_model :: < crate :: models :: User > (< crate :: models :: User > :: query () , & term)"
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains("model : :: core :: option :: Option :: Some (:: cerebra :: registry :: ModelInfo { name : \"crate::models::User\" , search : __cerebra_search_user_id , })"),
+            "{output}"
+        );
+        assert!(output.contains("const FIELDS"), "{output}");
+        let input: DeriveInput = syn::parse2(quote!(
+            struct Assign {
+                #[payload(user = User)]
+                user_id: i64,
+            }
+        ))
+        .unwrap();
+        let error = fields(&input, &[]).unwrap_err().to_string();
+        assert!(error.contains("expected `model = Model`"), "{error}");
+        let input: DeriveInput = syn::parse2(quote!(
+            struct Rotate {
+                #[payload(model = Credential)]
+                token: SensitiveString,
+            }
+        ))
+        .unwrap();
+        let error = fields(&input, &["token".to_owned()]).unwrap_err().to_string();
+        assert!(
+            error.contains("a sensitive field can't use the model picker"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -251,7 +354,7 @@ mod tests {
                 ),
                 &[]
             ),
-            ":: core :: option :: Option :: Some (& [])"
+            "{ const FIELDS : & [:: cerebra :: registry :: FieldInfo] = & [] ; :: core :: option :: Option :: Some (FIELDS) }"
         );
         let defaulted = schema(
             quote!(

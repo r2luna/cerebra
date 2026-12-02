@@ -406,7 +406,7 @@ Application::configure()
 
 ### Next steps / v2
 
-Everything deferred or recorded as a known limitation in ADRs 0001–0008, and the decisions
+Everything deferred or recorded as a known limitation in ADRs 0001–0009, and the decisions
 still open.
 
 **Done in v2, batch 1 (ADR 0008)**
@@ -425,6 +425,21 @@ still open.
   differing step; a release build warns (D3).
 - ~~`workflow:retry` doesn't re-announce a second failure as `WorkflowError`~~: `cerebra:failure` (renamed from `cerebra:failed`)
   is recorded as failed, so a retry deletes it (D4).
+
+**Done in v2, batch 2 (ADR 0009)**
+
+- ~~`cerebra:show` doesn't port Brain's grouping by subdirectory~~: items under a subdirectory
+  of `workflows`/`actions`/`queries` are grouped, with Brain's `PrinterTest` layout; the
+  domain filter is unchanged (D1).
+- ~~The generators refuse custom `#[path]` and inline module layouts~~: they follow both as
+  rustc resolves them; only `#[cfg]` duplicates, `cfg_attr` paths and paths leaving the crate
+  are refused, saying why (D2).
+- ~~`cerebra:run` doesn't port Brain's model search~~: `#[payload(model = User)]` on a key
+  field; `cerebra:run` searches the table and offers the rows found (D3).
+- `SensitiveString` route parameters and query bindings: **not possible** without Laravel's
+  `validation::__private::Project`; re-examined, documented and pinned by tests (D4).
+- ~~`#[serde(skip_serializing)]` on a sensitive field of a nested struct isn't seen~~: a nested
+  struct that derives `cerebra::Payload` is collected through its `__secrets` (D5).
 
 **Release (maintainer only)**
 
@@ -459,11 +474,14 @@ still open.
 
 **Sensitive data (ADR 0002)**
 
-- A `SensitiveString` passed as a route parameter or a query binding uses its real value.
+- A `SensitiveString` passed as a route parameter or a query binding uses its real value;
+  only a public `Project` (or a `Newtype` option without bindings) upstream would fix it
+  (ADR 0009 D4).
 - Map keys inside a secret are secrets too; non-string keys are refused by storage.
 - A short secret redacts every occurrence of its value in a message.
 - `$cerebra_sensitive` is a reserved key.
-- `#[serde(skip_serializing)]` on a sensitive field of a nested struct isn't seen.
+- A nested struct that doesn't derive `cerebra::Payload` is collected only through
+  serialization (ADR 0009 D5).
 - `u128`/`i128` beyond 64 bits rely on `serde_json`'s `arbitrary_precision`.
 
 **HTTP (ADR 0006)**
@@ -474,12 +492,12 @@ still open.
 
 **Console (ADR 0007)**
 
-- `cerebra:show` finds domains from module paths only, and doesn't port Brain's grouping by
-  subdirectory.
+- `cerebra:show` finds domains and groups from module paths, not files (ADR 0009 D1).
 - `cerebra:run` asks for anything but scalars and strings as JSON. It enters a payload without
-  a schema hidden, offers only payloads that implement `Deserialize`, and doesn't port Brain's
-  model search.
-- The generators refuse custom `#[path]` and inline module layouts instead of following them.
+  a schema hidden and offers only payloads that implement `Deserialize`. Its model search is a
+  term then a choice, not a live search (ADR 0009 D3).
+- The generators refuse modules declared under `#[cfg]` variants or a `cfg_attr` path
+  (ADR 0009 D2).
 - `cerebra:eject`, a Rust take on `brain:eject` (§7.5).
 
 **Quality (§6, §8)**

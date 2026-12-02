@@ -195,7 +195,9 @@ These are documented rather than fixed in v1. Each one says why.
    wrapper to `route!` puts the token into the URL; binding it in `db::query!` writes it as
    text. They are explicit uses, documented on the type, and pinned by
    `route_parameters_use_the_real_value_as_documented`, so a change is noticed. The
-   alternative would be a non-validatable type, which reverses decision D1.
+   alternative would be a non-validatable type, which reverses decision D1. Re-examined in
+   [ADR 0009](0009-v2-console-sensitive.md) D4: still not possible without Laravel's
+   private API.
 2. **Map keys inside a secret are secrets too**, and keys that aren't strings, numbers or
    booleans are refused by storage, as `serde_json` refuses them.
 3. **Short sensitive values redact every occurrence.** A `Sensitive<u8>` of `1` replaces
@@ -204,9 +206,11 @@ These are documented rather than fixed in v1. Each one says why.
 4. **A public input object containing the key `$cerebra_sensitive` is read as an envelope**
    (and fails to decrypt). The key is reserved. Inside `Stored`, nested values always have
    their own envelopes, so stored data never collides.
-5. **`#[serde(skip_serializing)]` on a sensitive field of a nested struct isn't seen.**
-   Explicit collection covers the payload's own fields (D3); a nested struct's skipped
-   sensitive field is only reached through serialization.
+5. ~~**`#[serde(skip_serializing)]` on a sensitive field of a nested struct isn't seen.**~~
+   Fixed by [ADR 0009](0009-v2-console-sensitive.md) D5 for a nested struct that derives
+   `cerebra::Payload` (directly, or in an `Option`, `Vec` or `Box`): the outer payload
+   collects it through its `__secrets`. A nested struct without the derive is still only
+   reached through serialization.
 6. **`u128`/`i128` beyond 64 bits** rely on `serde_json`'s `arbitrary_precision`, which
    Laravel enables. A secret is stored exactly as `serde_json` would store it.
 

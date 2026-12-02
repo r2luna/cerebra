@@ -609,3 +609,173 @@ async fn history_keeps_no_secret_that_json_escapes(app: Application) {
     let history = history().unwrap();
     assert!(!history.contains("synthetic"), "{history}");
 }
+
+// ------------------------------------------------------------------ model search (ADR 0009 D3)
+
+/// The fixture migrations' `users` table.
+#[laravel::model::model]
+pub struct User {
+    pub id: i64,
+    pub email: String,
+}
+
+/// A payload holding models' keys, picked by searching their table: Brain's `promptModel`.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, cerebra::Payload)]
+#[payload(no_validate)]
+pub struct Assign {
+    #[payload(model = User)]
+    pub user_id: i64,
+    #[payload(model = User)]
+    pub reviewer_id: Option<i64>,
+}
+
+/// Records the `user_id` it received in the test's own database, so parallel tests can't mix
+/// them up.
+///
+/// # Panics
+///
+/// When the optional reviewer was sent.
+#[cerebra::action]
+pub async fn assign(payload: &mut Assign) -> laravel::Result<()> {
+    assert_eq!(payload.reviewer_id, None);
+    let email = format!("assigned:{}", payload.user_id);
+    laravel::db::query!("INSERT INTO users (email) VALUES ({email})")
+        .insert()
+        .await?;
+    Ok(())
+}
+
+/// The `user_id` `assign` received.
+async fn assigned() -> laravel::Result<i64> {
+    let rows = laravel::db::query!("SELECT email FROM users WHERE email LIKE 'assigned:%'")
+        .select()
+        .await?;
+    let email = rows[0].try_get::<String>("email")?;
+    Ok(email.trim_start_matches("assigned:").parse().expect("an id"))
+}
+
+/// The test application with the `users` table, its history in a temporary directory.
+fn with_users() -> Application {
+    let directory = TempDirectory::new("run-models");
+    let base = directory.path().to_path_buf();
+    common::configure()
+        .for_testing(base)
+        .with_services(move |app| {
+            app.instance(directory);
+        })
+        .create()
+}
+
+/// Brain's model picker: a search that finds nothing, a search with two rows, "search again",
+/// then the row; the payload gets its key. An optional model field left empty isn't sent.
+#[laravel::test(app = with_users)]
+async fn a_model_field_is_picked_by_searching(app: Application) -> laravel::Result<()> {
+    for email in ["taylor@example.com", "jane@example.com"] {
+        laravel::db::query!("INSERT INTO users (email) VALUES ({email})")
+            .insert()
+            .await?;
+    }
+    let jane = laravel::db::query!("SELECT id FROM users WHERE email = 'jane@example.com'")
+        .select()
+        .await?[0]
+        .try_get::<i64>("id")?;
+    app.command("cerebra:run")
+        .expects_choice("What do you want to run?", target(assign::NAME))
+        .expects_question("user_id (User): search", "nobody")
+        .expects_question("user_id (User): search", "example")
+        .expects_choice("user_id (User)", "again".to_owned())
+        .expects_question("user_id (User): search", "jane")
+        .expects_choice("user_id (User)", "0".to_owned())
+        .expects_confirmation("Fill optional fields?", true)
+        .expects_question("reviewer_id (User): search", "")
+        .expects_confirmation("Execute?", true)
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Nothing matches; search again.");
+    assert_eq!(assigned().await?, jane);
+    Ok(())
+}
+
+/// The registry describes the model a field holds.
+#[laravel::test]
+fn the_schema_names_the_model() {
+    let fields = <Assign as cerebra::Payload>::__fields().expect("a schema");
+    assert_eq!(fields[0].model.map(|model| model.name), Some("User"));
+    assert_eq!(fields[0].model, fields[1].model, "the same model");
+    assert!(format!("{:?}", fields[0].model).contains("User"));
+}
+
+/// A payload whose schema, written by hand, marks a sensitive field with a model: the review's
+/// case that the derive now refuses (`tests/ui/payload_sensitive_model.rs`).
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct SignIn {
+    pub credential: SensitiveString,
+}
+
+impl cerebra::Payload for SignIn {
+    fn __fields() -> Option<&'static [cerebra::registry::FieldInfo]> {
+        const FIELDS: &[cerebra::registry::FieldInfo] = &[cerebra::registry::FieldInfo {
+            name: "credential",
+            ty: "SensitiveString",
+            sensitive: true,
+            optional: false,
+            model: Some(cerebra::registry::ModelInfo {
+                name: "User",
+                search: never_searched,
+            }),
+        }];
+        Some(FIELDS)
+    }
+}
+
+fn never_searched(_term: String) -> cerebra::BoxFuture<'static, laravel::Result<Vec<cerebra::registry::Found>>> {
+    unreachable!("a sensitive field is never searched")
+}
+
+#[cerebra::action]
+pub async fn sign_in(_payload: &mut SignIn) {}
+
+/// Review blocker: a sensitive model field is entered without echo, never searched.
+#[laravel::test(app = app)]
+async fn a_sensitive_model_field_is_entered_without_echo(app: Application) {
+    app.command("cerebra:run")
+        .expects_choice("What do you want to run?", target(sign_in::NAME))
+        .expects_password("credential", SECRET)
+        .expects_confirmation("Execute?", false)
+        .await
+        .assert_successful()
+        .assert_output_missing(SECRET);
+}
+
+/// Review minor: the search shows at most ten rows, labelled with the display column and the
+/// key, and matches regardless of case on every driver, as Laravel Rust's `like` does (`ILIKE`
+/// on PostgreSQL); the menu offers exactly those rows.
+#[laravel::test(app = with_users)]
+async fn the_search_shows_ten_labelled_rows(app: Application) -> laravel::Result<()> {
+    for number in 1..=12 {
+        let email = format!("user{number:02}@example.com");
+        laravel::db::query!("INSERT INTO users (email) VALUES ({email})")
+            .insert()
+            .await?;
+    }
+    let model = <Assign as cerebra::Payload>::__fields().expect("a schema")[0]
+        .model
+        .expect("a model");
+    let found = (model.search)("EXAMPLE".to_owned()).await?;
+    assert_eq!(found.len(), 10, "Brain's limit");
+    assert_eq!(found[0].label, "user01@example.com (#1)");
+    assert_eq!(found[9].label, "user10@example.com (#10)");
+    assert_eq!(found[9].key, serde_json::json!(10));
+    assert_eq!((model.search)("nobody".to_owned()).await?, []);
+
+    app.command("cerebra:run")
+        .expects_choice("What do you want to run?", target(assign::NAME))
+        .expects_question("user_id (User): search", "USER07")
+        .expects_choice("user_id (User)", "0".to_owned())
+        .expects_confirmation("Fill optional fields?", false)
+        .expects_confirmation("Execute?", true)
+        .await
+        .assert_successful();
+    assert_eq!(assigned().await?, 7);
+    Ok(())
+}

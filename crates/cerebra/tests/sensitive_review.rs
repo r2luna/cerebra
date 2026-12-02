@@ -183,6 +183,81 @@ fn skipped_fields_and_failing_siblings_are_still_collected() {
     assert_eq!(payload.snapshot(), json!({ "broken": null, "other": REDACTED }));
 }
 
+/// A nested struct with a skipped sensitive field: it derives `cerebra::Payload`, the explicit
+/// collection contract, so the outer payload collects it through `__secrets` (ADR 0009 D5).
+#[derive(Serialize, cerebra::Payload)]
+#[payload(no_validate)]
+pub struct Card {
+    pub brand: String,
+    #[serde(skip_serializing)]
+    pub number: SensitiveString,
+}
+
+/// A user's own `Vec`, with no `iter()`: dispatch is by type, so it isn't mistaken for the
+/// standard one (review major).
+pub mod domain {
+    #[derive(serde::Serialize)]
+    pub struct Vec<T>(pub T);
+}
+
+/// Nested cards: directly, in an `Option`, a `Vec` and a `Box`, nested containers, a map and an
+/// array, and in an enum variant.
+#[derive(Serialize, cerebra::Payload)]
+#[payload(no_validate)]
+pub struct Wallet {
+    pub main: Card,
+    pub spare: Option<Card>,
+    pub old: Vec<Card>,
+    pub boxed: Box<Card>,
+    pub label: String,
+    pub deep: Vec<Option<Box<Card>>>,
+    pub named: std::collections::BTreeMap<String, Card>,
+    pub pair: [Card; 1],
+    pub custom: domain::Vec<u32>,
+}
+
+#[derive(Serialize, cerebra::Payload)]
+#[payload(no_validate)]
+pub enum Charge {
+    Card(Card, u32),
+    Cash { amount: u32 },
+}
+
+fn card(number: &str) -> Card {
+    Card {
+        brand: "visa".into(),
+        number: number.into(),
+    }
+}
+
+/// ADR 0002 known limitation 5, fixed: a nested struct's `#[serde(skip_serializing)]`
+/// sensitive field is collected, wherever the nested payload sits.
+#[laravel::test]
+fn nested_skipped_fields_are_collected() {
+    let wallet = Wallet {
+        main: card("synthetic-main-1111"),
+        spare: Some(card("synthetic-spare-2222")),
+        old: vec![card("synthetic-old-3333"), card("synthetic-old-4444")],
+        boxed: Box::new(card("synthetic-boxed-5555")),
+        label: "mine".into(),
+        deep: vec![None, Some(Box::new(card("synthetic-deep-7777")))],
+        named: [("work".to_owned(), card("synthetic-map-8888"))].into(),
+        pair: [card("synthetic-array-9999")],
+        custom: domain::Vec(42),
+    };
+    let message = "synthetic-main-1111 synthetic-spare-2222 synthetic-old-3333 synthetic-old-4444 \
+                   synthetic-boxed-5555 synthetic-deep-7777 synthetic-map-8888 synthetic-array-9999 mine";
+    assert_eq!(
+        cerebra::redact(message, &wallet),
+        "[redacted] [redacted] [redacted] [redacted] [redacted] [redacted] [redacted] [redacted] mine"
+    );
+    let charge = Charge::Card(card("synthetic-enum-6666"), 3);
+    assert_eq!(cerebra::redact("synthetic-enum-6666", &charge), REDACTED);
+    let cash = Charge::Cash { amount: 3 };
+    assert_eq!(cerebra::redact("3", &cash), "3");
+    assert_eq!(wallet.snapshot()["main"], json!({ "brand": "visa" }));
+}
+
 #[derive(Serialize)]
 pub struct HalfBroken {
     #[serde(serialize_with = "failing")]
@@ -490,6 +565,19 @@ fn a_replacement_is_never_rescanned() {
 fn route_parameters_use_the_real_value_as_documented() {
     use laravel::url::RouteParam as _;
     assert_eq!(SensitiveString::new(SECRET).to_route_param(), SECRET);
+}
+
+/// ADR 0009 D4: the query bindings `laravel::Newtype` generates use the real value too. They
+/// can't be removed: `Validate` needs `laravel::validation::__private::Project` on every field,
+/// which only `Newtype` implements publicly, and its binding impls are unconditional. Pinned, so a
+/// Laravel release that changes this is noticed.
+#[laravel::test]
+fn query_bindings_use_the_real_value_as_documented() {
+    let token = SensitiveString::new(SECRET);
+    assert_eq!(
+        <laravel::db::Value<'_> as From<&SensitiveString>>::from(&token),
+        laravel::db::Value::Text(Some(SECRET.into()))
+    );
 }
 
 // ------------------------------------------------------------------ the whole serde data model

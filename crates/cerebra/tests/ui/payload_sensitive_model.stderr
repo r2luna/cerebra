@@ -1,0 +1,5 @@
+error: a sensitive field can't use the model picker: its search term and the matching keys would be shown; `cerebra:run` asks for it without echo instead
+  --> tests/ui/payload_sensitive_model.rs:13:23
+   |
+13 |     #[payload(model = Credential)]
+   |                       ^^^^^^^^^^

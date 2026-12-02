@@ -19,10 +19,12 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
     match &input.data {
         Data::Struct(data) => {
             for (index, field) in data.fields.iter().enumerate() {
+                let member = member(field, index);
                 if let Some(sensitive) = sensitive(field, &mut bounds)? {
                     keys.push(name(field, index));
-                    let member = member(field, index);
                     includes.push(quote_spanned!(sensitive=> __cerebra_secrets.include(&self.#member);));
+                } else {
+                    includes.push(nested(&quote!(&self.#member)));
                 }
             }
         }
@@ -35,8 +37,10 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
                     if let Some(sensitive) = sensitive(field, &mut bounds)? {
                         keys.push(format!("{}.{}", variant.ident, name(field, index)));
                         collected.push(quote_spanned!(sensitive=> __cerebra_secrets.include(#binding);));
-                        bindings.push((member(field, index), binding));
+                    } else {
+                        collected.push(nested(&quote!(#binding)));
                     }
+                    bindings.push((member(field, index), binding));
                 }
                 if collected.is_empty() {
                     continue;
@@ -58,6 +62,7 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
     let schema = crate::schema::fields(&input, &keys)?;
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     let existing = where_clause.map(|clause| &clause.predicates);
+    let declared: Vec<&syn::WherePredicate> = existing.into_iter().flatten().collect();
     let predicates = existing
         .into_iter()
         .flatten()
@@ -101,7 +106,32 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
                 __cerebra_secrets
             }
         }
+
+        // The explicit collection contract a payload nesting this one calls (ADR 0009 D5).
+        impl #impl_generics ::cerebra::__private::Collect for #ident #type_generics
+        where
+            #(#declared,)*
+            // Higher-ranked, so a payload whose own bounds fail reports them once, at
+            // `Payload`, not again here.
+            for<'__cerebra> Self: ::cerebra::Payload,
+        {
+            fn collect_secrets(&self, __cerebra_secrets: &mut ::cerebra::__private::Secrets) {
+                __cerebra_secrets.merge(&::cerebra::Payload::__secrets(self));
+            }
+        }
     })
+}
+
+/// Collect the secrets of a field whose type collects its own explicitly: a payload that
+/// derives `cerebra::Payload`, or a standard container of one, as the type checker decides it
+/// through `cerebra::__private::Collect` (ADR 0009 D5). Any other field collects nothing more,
+/// by autoref specialization.
+fn nested(value: &TokenStream) -> TokenStream {
+    quote! {{
+        #[allow(unused_imports)]
+        use ::cerebra::__private::{NestedPayload as _, NotNested as _};
+        (&::cerebra::__private::Nested(#value)).collect_nested(&mut __cerebra_secrets);
+    }}
 }
 
 /// Whether the struct has `#[payload(no_validate)]`, the only `#[payload]` option.
@@ -222,6 +252,52 @@ mod tests {
     }
 
     #[test]
+    fn every_other_field_is_probed_for_a_nested_payload() {
+        let output = expanded(quote!(
+            struct Wallet {
+                main: Card,
+                spare: Option<Card>,
+                values: domain::Vec<u32>,
+                #[sensitive]
+                pin: Card,
+            }
+        ));
+        for field in ["main", "spare", "values"] {
+            assert!(
+                output.contains(&format!("Nested (& self . {field})) . collect_nested")),
+                "{field}: {output}"
+            );
+        }
+        assert!(!output.contains("Nested (& self . pin)"), "{output}");
+        assert!(
+            !output.contains(". iter ()"),
+            "dispatched by type, not by name: {output}"
+        );
+        assert!(
+            output.contains("impl :: cerebra :: __private :: Collect for Wallet where for < '__cerebra > Self : :: cerebra :: Payload"),
+            "{output}"
+        );
+        let output = expanded(quote!(
+            enum Charge {
+                Card(Card, #[sensitive] Pin),
+            }
+        ));
+        assert!(output.contains("Nested (__cerebra_0)"), "{output}");
+        assert!(output.contains("include (__cerebra_1)"), "{output}");
+        let output = expanded(quote!(
+            struct Wrapper<T: Clone>(T)
+            where
+                T: Copy;
+        ));
+        assert!(
+            output.contains(
+                "impl < T : Clone > :: cerebra :: __private :: Collect for Wrapper < T > where T : Copy , for < '__cerebra > Self"
+            ),
+            "{output}"
+        );
+    }
+
+    #[test]
     fn generics_tuples_and_enums_are_supported() {
         let output = expanded(quote!(
             struct Wrapper<T>(#[sensitive] T, String)
@@ -254,11 +330,11 @@ mod tests {
         assert!(output.contains("& [\"Password.password\" , \"Token.1\"]"), "{output}");
         assert!(output.contains("Card : :: cerebra :: Redacted"), "{output}");
         assert!(
-            output.contains("if let Self :: Password { password : __cerebra_1 , .. } = self"),
+            output.contains("if let Self :: Password { email : __cerebra_0 , password : __cerebra_1 , .. } = self"),
             "{output}"
         );
         assert!(
-            output.contains("if let Self :: Token { 1 : __cerebra_1 , .. } = self"),
+            output.contains("if let Self :: Token { 0 : __cerebra_0 , 1 : __cerebra_1 , .. } = self"),
             "{output}"
         );
     }

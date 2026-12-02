@@ -62,6 +62,9 @@ mod find_users_test;
 #[path = "generated/tests/charge_card_action.rs"]
 mod charge_card_action_test;
 
+#[path = "generated/tests/archive_order.rs"]
+mod archive_order_test;
+
 fn generator(base: &Path, envs: &[(&str, &str)]) -> Application {
     Application::configure()
         .for_testing(base)
@@ -97,7 +100,13 @@ fn files(root: &Path) -> BTreeMap<PathBuf, String> {
 async fn the_generators_write_the_golden_files() {
     let crate_dir = TempDirectory::new("generated");
     crate_dir.write("Cargo.toml", "[package]\nname = \"shop-app\"\nedition = \"2024\"\n");
-    crate_dir.write("src/lib.rs", "// The application's library.\n");
+    // Custom layouts the generators follow (ADR 0009 D2): a module at another `#[path]`, an
+    // inline module, and an inline module with `#[path]`.
+    crate_dir.write(
+        "src/lib.rs",
+        "// The application's library.\n\n#[path = \"custom/logic_root.rs\"]\npub mod logic;\n\npub mod inline_app {\n    //! Declared inline.\n}\n\n#[path = \"elsewhere\"]\npub mod moved {}\n",
+    );
+    crate_dir.write("src/custom/logic_root.rs", "//! Loaded with `#[path]`.\n");
 
     let defaults = generator(crate_dir.path(), &[]);
     for command in [
@@ -125,6 +134,20 @@ async fn the_generators_write_the_golden_files() {
         .await
         .assert_successful()
         .assert_error_output_contains("would shadow the `cerebra` crate");
+
+    generator(crate_dir.path(), &[("CEREBRA_ROOT", "logic")])
+        .command("make:action archive_order --test")
+        .await
+        .assert_successful();
+    generator(crate_dir.path(), &[("CEREBRA_ROOT", "inline_app")])
+        .command("make:query open_orders")
+        .await
+        .assert_successful();
+    // An inline module with `#[path]`: its files go where the path points.
+    generator(crate_dir.path(), &[("CEREBRA_ROOT", "moved")])
+        .command("make:action ship_order")
+        .await
+        .assert_successful();
 
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/generated");
     let generated = files(crate_dir.path());

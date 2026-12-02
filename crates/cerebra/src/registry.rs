@@ -4,6 +4,8 @@
 //! each item with [`inventory`], the mechanism Laravel's own discovery uses (ADR 0001, Q1).
 //! Entries are built by the macros; their fields are public so tools can read them.
 
+use std::fmt;
+
 pub use crate::runnable::{Dispatch, Runner};
 use crate::{StepKind, Workflow};
 
@@ -93,7 +95,39 @@ pub struct FieldInfo {
     pub sensitive: bool,
     /// Whether it may be left out: an `Option<..>` or a `#[serde(default)]` field.
     pub optional: bool,
+    /// The model whose key it holds, `#[payload(model = User)]`: `cerebra:run` picks it by
+    /// searching the model's table (ADR 0009 D3).
+    pub model: Option<ModelInfo>,
 }
+
+pub use crate::search::Found;
+
+/// A model a payload field holds the key of.
+#[derive(Clone, Copy)]
+pub struct ModelInfo {
+    /// The model's type, as written.
+    pub name: &'static str,
+    /// Search its table for a term, as `cerebra:run` does.
+    pub search: fn(String) -> crate::BoxFuture<'static, laravel::Result<Vec<Found>>>,
+}
+
+impl fmt::Debug for ModelInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelInfo")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Two fields name the same model when its type is written the same: the search is a function
+/// of the type.
+impl PartialEq for ModelInfo {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for ModelInfo {}
 
 /// One step of a registered workflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -81,7 +81,8 @@ with `app.command(..)` and scripted answers. A prompt without a default fails wi
   - A declaration goes in alphabetical order within the file's last run of `mod` lines, as
     rustfmt's `reorder_modules` keeps them, else at the end.
   - **A module declared inline (`mod x { .. }`) or at another path (`#[path = ..] mod x;`) is
-    refused** (review major). A file written under it wouldn't be part of the crate. The
+    refused** (review major; *superseded by [ADR 0009](0009-v2-console-sensitive.md) D2,
+    which follows both*). A file written under it wouldn't be part of the crate. The
     error names the file and how to fix it, and nothing is written
     (`inline_and_relocated_modules_are_refused`). Resolving custom `#[path]` layouts was
     rejected: a path may point anywhere, and refusing is honest.

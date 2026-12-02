@@ -2,6 +2,7 @@
 //! `cerebra:show` and `cerebra:run`. The provider discovers them with `app.discover`.
 
 pub(crate) mod make;
+pub(crate) mod modules;
 pub(crate) mod run;
 pub(crate) mod show;
 

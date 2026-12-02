@@ -72,6 +72,14 @@ pub mod billing {
 
         #[cerebra::action(queued)]
         pub async fn notify(_order: &Order) {}
+
+        /// A subdirectory of `actions`: Brain's group (ADR 0009 D1).
+        pub mod refunds {
+            use crate::billing::payload::Order;
+
+            #[cerebra::action]
+            pub async fn partial_refund(_order: &mut Order) {}
+        }
     }
 
     pub mod queries {
@@ -232,15 +240,43 @@ async fn existing_declarations_are_kept(app: Application) {
     );
 }
 
-/// A module declared inline or at another path can't take a new file: the generator refuses
-/// before writing anything.
+/// ADR 0009 D2: a module declared inline or at another `#[path]` is followed, as rustc resolves
+/// it, instead of refused.
 #[laravel::test(app = app)]
-async fn inline_and_relocated_modules_are_refused(app: Application) {
+async fn inline_and_relocated_modules_are_followed(app: Application) {
+    write("src/lib.rs", "pub mod actions {}\n");
+    app.command("make:action notify").await.assert_successful();
+    assert_eq!(
+        read("src/lib.rs").unwrap(),
+        "pub mod actions {\n    pub mod notify;\n}\n"
+    );
+    assert!(
+        read("src/actions/notify.rs").is_some(),
+        "under the inline module's directory"
+    );
+
+    write("src/lib.rs", "#[path = \"jobs.rs\"]\npub mod queries;\n");
+    write("src/jobs.rs", "");
+    app.command("make:query totals").await.assert_successful();
+    assert_eq!(read("src/jobs.rs").unwrap(), "pub mod totals;\n");
+    assert!(read("src/totals.rs").is_some(), "next to the `#[path]` file");
+}
+
+/// What can't be followed safely is refused, saying why, and nothing is written.
+#[laravel::test(app = app)]
+async fn layouts_that_depend_on_the_build_are_refused(app: Application) {
     for (lib, expected) in [
-        ("pub mod actions {}\n", "src/lib.rs declares `actions` inline"),
         (
-            "#[path = \"jobs.rs\"]\npub mod actions;\n",
-            "src/lib.rs declares `actions` with `#[path = ..]`",
+            "#[cfg(unix)]\npub mod actions;\n#[cfg(not(unix))]\npub mod actions;\n",
+            "src/lib.rs declares `actions` more than once",
+        ),
+        (
+            "#[cfg_attr(test, path = \"fake.rs\")]\npub mod actions;\n",
+            "src/lib.rs declares `actions` with `#[cfg_attr(.., path = ..)]`",
+        ),
+        (
+            "#[path = \"../../outside.rs\"]\npub mod actions;\n",
+            "which leads outside the crate's directory",
         ),
     ] {
         write("src/lib.rs", lib);
@@ -427,6 +463,10 @@ async fn show_lists_every_item(app: Application) {
     assert!(charge.ends_with(" run_if"), "{charge}");
     assert!(!output.contains("BILLING"), "no domains: {output}");
     assert!(!output.contains("1. "), "steps need -v: {output}");
+    assert!(
+        output.contains("\nREFUNDS\n  └── ACTN  partial_refund"),
+        "grouped: {output}"
+    );
 }
 
 /// PrinterTest "-v": each workflow's steps, nested workflows expanded.
@@ -464,7 +504,10 @@ async fn show_filters(app: Application) {
     assert!(all.contains("  CRM"), "{all}");
     assert!(all.contains("├── FLOW  Checkout"), "{all}");
     assert!(all.contains("└── QERY  find_customers"), "{all}");
-    assert!(all.contains("└── QERY  revenue"), "{all}");
+    assert!(
+        all.contains("├── QERY  revenue"),
+        "a group follows, so the tree stays open: {all}"
+    );
     assert!(all.contains("  (NO DOMAIN)\n  └── ACTN  audit"), "{all}");
 
     let queries = app.command("cerebra:show -Q").await.output().to_owned();
@@ -485,6 +528,12 @@ async fn show_filters(app: Application) {
 
     let domain = app.command("cerebra:show --domain=crm").await.output().to_owned();
     assert!(domain.contains("CRM") && !domain.contains("BILLING"), "{domain}");
+
+    let billing = app.command("cerebra:show --domain=bill").await.output().to_owned();
+    assert!(
+        billing.contains("  ├── ACTN  notify") && billing.contains("\n\n  REFUNDS\n  └── ACTN  partial_refund"),
+        "the group follows the domain's other items: {billing}"
+    );
 
     let nothing = app.command("cerebra:show --filter=nothing-matches").await;
     nothing.assert_successful();

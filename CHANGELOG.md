@@ -6,6 +6,28 @@ All notable changes to Cerebra are recorded here. The format follows
 
 ## [Unreleased]
 
+### v2, batch 2: console and sensitive data (ADR 0009)
+
+#### Added
+
+- **`cerebra:show` groups items by subdirectory**, as Brain's printer does: an item under
+  `actions/refunds/` is listed under `REFUNDS`, after the domain's other items.
+- **`cerebra:run` picks a model's key by searching its table**: mark the payload field
+  `#[payload(model = User)]`. `FieldInfo::model` and `registry::ModelInfo` describe it. The
+  search ignores case on every driver; a sensitive field can't use it (compile error).
+- **Nested payloads' secrets are collected**: a struct nested in a payload (directly, or in a
+  standard container) that derives `cerebra::Payload` has its sensitive fields collected,
+  `#[serde(skip_serializing)]` ones included. The derive also implements the hidden
+  `Collect` trait that does it.
+
+#### Changed
+
+- **The generators follow `#[path]` and inline modules** (with or without `#[path]`) instead
+  of refusing them, and refuse only a module declared under `#[cfg]` variants, a `cfg_attr`
+  path or one that isn't a string literal, or a destination that leaves the crate, symbolic
+  links included. A declaration is never inserted inside an item's attributes.
+- `registry::FieldInfo` has a new `model` field.
+
 ### v2, batch 1: runtime and queues (ADR 0008)
 
 #### Added

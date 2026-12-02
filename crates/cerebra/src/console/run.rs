@@ -12,7 +12,7 @@ use laravel::console::{Choice, Console};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::registry::{self, Dispatch, FieldInfo, Runner};
+use crate::registry::{self, Dispatch, FieldInfo, ModelInfo, Runner};
 use crate::sensitive::Secrets;
 
 /// What `cerebra:run` shows instead of a sensitive field's value.
@@ -439,6 +439,11 @@ async fn ask_json(console: &mut Console) -> laravel::Result<Value> {
 /// `bool`, a three-way choice for an optional one, text otherwise. An optional field left empty
 /// (or left out) isn't sent, so it keeps its `None` or serde default.
 async fn ask(console: &mut Console, field: &FieldInfo) -> laravel::Result<Option<Value>> {
+    // A sensitive field is never searched: the term and the keys would be shown. The derive
+    // refuses the combination; a hand-built `FieldInfo` gets the hidden prompt below.
+    if let Some(model) = field.model.filter(|_| !field.sensitive) {
+        return pick(console, field, model).await;
+    }
     let kind = input(field.ty);
     if kind == Input::Bool && !field.sensitive {
         if !field.optional {
@@ -484,6 +489,40 @@ async fn ask(console: &mut Console, field: &FieldInfo) -> laravel::Result<Option
     }
     Ok(Some(parse(kind, &text).unwrap_or(Value::String(text))))
 }
+
+/// A model's key, picked by searching its table: Brain's `promptModel`. Laravel's console has
+/// no live search, so it asks for a term, then offers the rows found, or another search
+/// (ADR 0009 D3). An optional field left empty isn't sent.
+async fn pick(console: &mut Console, field: &FieldInfo, model: ModelInfo) -> laravel::Result<Option<Value>> {
+    let label = format!("{} ({})", field.name, model.name);
+    loop {
+        let term = console
+            .ask(format!("{label}: search"))
+            .required(!field.optional)
+            .await?;
+        if term.is_empty() {
+            return Ok(None);
+        }
+        let found = (model.search)(term).await?;
+        if found.is_empty() {
+            console.warn("Nothing matches; search again.");
+            continue;
+        }
+        let mut choices: Vec<Choice> = found
+            .iter()
+            .enumerate()
+            .map(|(index, row)| Choice::new(index.to_string(), row.label.clone()))
+            .collect();
+        choices.push(Choice::new(AGAIN.to_owned(), "Search again"));
+        let answer = console.choice(label.clone(), choices).await?;
+        if let Some(row) = answer.parse::<usize>().ok().and_then(|index| found.get(index)) {
+            return Ok(Some(row.key.clone()));
+        }
+    }
+}
+
+/// The choice that searches again.
+const AGAIN: &str = "again";
 
 /// Decode, preview, confirm, run, record and show the result.
 async fn execute(console: &mut Console, target: &Target, mode: Mode, collected: Collected) -> laravel::Result<u8> {
@@ -770,12 +809,14 @@ mod tests {
                 ty: "u32",
                 sensitive: true,
                 optional: false,
+                model: None,
             },
             FieldInfo {
                 name: "token",
                 ty: "String",
                 sensitive: true,
                 optional: false,
+                model: None,
             },
         ];
         let target = Target {

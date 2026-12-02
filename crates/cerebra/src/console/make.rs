@@ -8,6 +8,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use super::modules::{How, PathAttribute, scan};
 use crate::CerebraConfig;
 
 /// What a generator makes.
@@ -76,15 +77,17 @@ pub(crate) enum MakeError {
     Exists(PathBuf),
     /// The crate has neither `src/lib.rs` nor `src/main.rs`.
     NoCrateRoot,
-    /// A module on the way is declared inline or at another path, so a new file there wouldn't
-    /// be part of the crate.
+    /// A module on the way is declared in a way the generator can't follow safely: `reason`
+    /// says how (ADR 0009 D2).
     Unsupported {
         file: PathBuf,
         module: String,
-        inline: bool,
+        reason: String,
     },
     /// A part of a destination's path is a file.
     Blocked(PathBuf),
+    /// A destination resolves outside the crate's directory, through a symbolic link.
+    Outside(PathBuf),
     /// `Cargo.toml` can't be read, isn't TOML, or names no library.
     Manifest(String),
     /// Reading or writing failed.
@@ -98,20 +101,18 @@ impl fmt::Display for MakeError {
             Self::MissingDomain => f.write_str("a domain is required: CEREBRA_USE_DOMAINS is on"),
             Self::Exists(path) => write!(f, "{} already exists", path.display()),
             Self::NoCrateRoot => f.write_str("the crate has neither src/lib.rs nor src/main.rs"),
-            Self::Unsupported { file, module, inline } => {
-                let how = if *inline {
-                    "inline, as `mod {module} { .. }`"
-                } else {
-                    "with `#[path = ..]`"
-                };
-                write!(
-                    f,
-                    "{} declares `{module}` {how}, so a new file under it wouldn't be part of the crate; \
-                     declare it as `pub mod {module};` in its own file, or choose another CEREBRA_ROOT",
-                    file.display()
-                )
-            }
+            Self::Unsupported { file, module, reason } => write!(
+                f,
+                "{} declares `{module}` {reason}, so the generator can't tell where a new file under it \
+                 belongs; declare it as `pub mod {module};`, or choose another CEREBRA_ROOT",
+                file.display()
+            ),
             Self::Blocked(path) => write!(f, "{} is a file, not a directory", path.display()),
+            Self::Outside(path) => write!(
+                f,
+                "{} resolves outside the crate's directory, through a symbolic link; nothing was written",
+                path.display()
+            ),
             Self::Manifest(error) | Self::Io(error) => f.write_str(error),
         }
     }
@@ -306,10 +307,6 @@ pub(crate) fn generate(
     }
     let root = crate_root(base)?;
     let crate_name = if request.test { crate_name(base)? } else { String::new() };
-    let directory: PathBuf = std::iter::once("src".to_owned())
-        .chain(segments.iter().cloned())
-        .collect();
-    let file = directory.join(format!("{}.rs", names.file));
     let test = request
         .test
         .then(|| PathBuf::from("tests").join(format!("{}.rs", names.file)));
@@ -336,7 +333,7 @@ pub(crate) fn generate(
         (Kind::Query, Some(_)) => (QUERY_MODEL, QUERY_TEST),
     };
 
-    let mut plan = declarations(base, &root, &segments, &names.file)?;
+    let (mut plan, file) = declarations(base, &root, &segments, &names.file)?;
     plan.create.push((file, render(stub, &replacements)));
     if let Some(test) = test {
         plan.create.push((test, render(test_stub, &replacements)));
@@ -359,54 +356,191 @@ pub(crate) struct Plan {
     pub(crate) edit: Vec<(PathBuf, String, String)>,
 }
 
+/// Where the walk down the modules is: the file being read, the inline modules within it, and
+/// the directory that holds the files of its child modules.
+struct Cursor {
+    file: PathBuf,
+    scope: Vec<String>,
+    directory: PathBuf,
+}
+
 /// Plan the declarations of every module from the crate root down to `file`, each in its
-/// parent module file. A parent that declares a module inline (`mod x { .. }`) or at another
-/// path (`#[path = ..]`) is refused: the new file wouldn't be part of the crate.
-fn declarations(base: &Path, root: &Path, segments: &[String], file: &str) -> Result<Plan, MakeError> {
+/// parent, and return the new file's path. The walk follows the crate's own layout, as rustc
+/// resolves it (ADR 0009 D2):
+///
+/// - `mod x;` is the file `x.rs` or `x/mod.rs` in the parent's module directory;
+/// - `#[path = "p"] mod x;` is `p`, relative to the directory of the file that declares it, or
+///   to the module directory inside an inline module; its children sit next to it;
+/// - `mod x { .. }` keeps its children inline: a missing declaration is inserted in the block,
+///   and their files go under the module directory joined with `x`.
+///
+/// It refuses a module declared more than once (`#[cfg]` variants), one whose path depends on
+/// the configuration (`cfg_attr`), and a `#[path]` that leaves the crate's directory.
+fn declarations(base: &Path, root: &Path, segments: &[String], file: &str) -> Result<(Plan, PathBuf), MakeError> {
     let mut plan = Plan::default();
-    let mut parent = root.to_path_buf();
-    let mut directory = PathBuf::from("src");
-    for name in segments.iter().map(String::as_str).chain(std::iter::once(file)) {
-        let existing = match std::fs::read_to_string(base.join(&parent)) {
-            Ok(contents) => Some(contents),
-            // A part of the path that is a file is reported by `preflight`, which says which.
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                None
+    let mut cursor = Cursor {
+        file: root.to_path_buf(),
+        scope: Vec::new(),
+        directory: PathBuf::from("src"),
+    };
+    for name in segments {
+        cursor = descend(base, &mut plan, cursor, name, false)?;
+    }
+    let new_file = cursor.directory.join(format!("{file}.rs"));
+    descend(base, &mut plan, cursor, file, true)?;
+    Ok((plan, new_file))
+}
+
+/// Declare `name` where `cursor` is, if it isn't yet, and return where its children go.
+/// `last` is the new file's own module, which must be a plain file module.
+fn descend(base: &Path, plan: &mut Plan, mut cursor: Cursor, name: &str, last: bool) -> Result<Cursor, MakeError> {
+    let contents = planned(base, plan, &cursor.file)?;
+    let scanned = scan(&contents);
+    let refuse = |reason: String| MakeError::Unsupported {
+        file: cursor.file.clone(),
+        module: name.to_owned(),
+        reason,
+    };
+    let how = scanned.find(&cursor.scope, name).map_err(refuse)?.cloned();
+    let child = cursor.directory.join(name);
+    match how {
+        None => {
+            let updated = scanned.insert(&contents, &cursor.scope, name);
+            record(base, plan, &cursor.file, contents, updated);
+        }
+        Some(How::File) => {}
+        Some(How::Inline { .. }) if last => return Err(refuse("inline already".to_owned())),
+        Some(How::Inline { path: None, .. }) => {
+            cursor.scope.push(name.to_owned());
+            cursor.directory = child;
+            return Ok(cursor);
+        }
+        Some(How::Inline {
+            path: Some(PathAttribute::Path(path)),
+            ..
+        }) => {
+            // `#[path]` on an inline module sets its directory, resolved as a file module's
+            // `#[path]` is (verified with rustc, ADR 0009 D2).
+            let directory = relocated(&cursor, &path).ok_or_else(|| refuse(outside(&path)))?;
+            cursor.scope.push(name.to_owned());
+            cursor.directory = directory;
+            return Ok(cursor);
+        }
+        Some(
+            How::ConditionalPath
+            | How::Inline {
+                path: Some(PathAttribute::Unknown),
+                ..
+            },
+        ) => return Err(refuse(UNKNOWN_PATH.to_owned())),
+        Some(How::Path(path)) => {
+            let target = relocated(&cursor, &path).ok_or_else(|| refuse(outside(&path)))?;
+            if last {
+                return Err(MakeError::Exists(target));
             }
-            Err(error) => return Err(error.into()),
-        };
-        let contents = existing.clone().unwrap_or_default();
-        match declaration_of(&contents, name) {
-            Declaration::File => {}
-            Declaration::Missing => {
-                let updated = with_declaration(&contents, name);
-                match existing {
-                    Some(old) => plan.edit.push((parent.clone(), old, updated)),
-                    None => plan.create.push((parent.clone(), updated)),
+            return Ok(Cursor {
+                directory: target.parent().map(Path::to_path_buf).unwrap_or_default(),
+                file: target,
+                scope: Vec::new(),
+            });
+        }
+    }
+    Ok(Cursor {
+        file: module_file(base, &child),
+        scope: Vec::new(),
+        directory: child,
+    })
+}
+
+/// Why a module whose `#[path]` isn't read is refused.
+const UNKNOWN_PATH: &str = "with `#[cfg_attr(.., path = ..)]`, or a `#[path]` that isn't a plain or raw string, \
+                            whose location can't be read with certainty";
+
+/// Why a module whose `#[path]` leaves the crate is refused.
+fn outside(path: &str) -> String {
+    format!("with `#[path = \"{path}\"]`, which leads outside the crate's directory")
+}
+
+/// Where `#[path = "path"]` points from `cursor`: relative to the directory of the file that
+/// declares it, or to the module directory inside an inline module; `None` outside the crate.
+fn relocated(cursor: &Cursor, path: &str) -> Option<PathBuf> {
+    let relative_to = if cursor.scope.is_empty() {
+        cursor.file.parent().map(Path::to_path_buf).unwrap_or_default()
+    } else {
+        cursor.directory.clone()
+    };
+    normalized(&relative_to.join(path))
+}
+
+/// `path` without `.` and `..` components, or `None` when it is absolute or leaves the crate's
+/// directory.
+fn normalized(path: &Path) -> Option<PathBuf> {
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(part) => clean.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !clean.pop() {
+                    return None;
                 }
             }
-            unsupported => {
-                return Err(MakeError::Unsupported {
-                    file: parent,
-                    module: name.to_owned(),
-                    inline: unsupported == Declaration::Inline,
-                });
-            }
+            _ => return None,
         }
-        directory.push(name);
-        parent = module_file(base, &directory);
     }
-    Ok(plan)
+    Some(clean)
+}
+
+/// The contents of `file` as the plan leaves it so far: planned, on disk, or empty.
+fn planned(base: &Path, plan: &Plan, file: &Path) -> Result<String, MakeError> {
+    if let Some((_, contents)) = plan.create.iter().find(|(path, _)| path == file) {
+        return Ok(contents.clone());
+    }
+    if let Some((_, _, contents)) = plan.edit.iter().find(|(path, _, _)| path == file) {
+        return Ok(contents.clone());
+    }
+    match std::fs::read_to_string(base.join(file)) {
+        Ok(contents) => Ok(contents),
+        // A part of the path that is a file is reported by `preflight`, which says which.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(String::new())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Plan `file`'s new contents: a new file, or an edit of an existing or already planned one.
+fn record(base: &Path, plan: &mut Plan, file: &Path, old: String, updated: String) {
+    if let Some((_, contents)) = plan.create.iter_mut().find(|(path, _)| path == file) {
+        *contents = updated;
+    } else if let Some((_, _, contents)) = plan.edit.iter_mut().find(|(path, _, _)| path == file) {
+        *contents = updated;
+    } else if base.join(file).is_file() {
+        plan.edit.push((file.to_path_buf(), old, updated));
+    } else {
+        plan.create.push((file.to_path_buf(), updated));
+    }
 }
 
 /// Check every destination before writing: a new file mustn't exist, and no existing part of
 /// its path may be a file; an edited module file must be writable.
 fn preflight(base: &Path, plan: &Plan) -> Result<(), MakeError> {
+    let crate_dir = base.canonicalize()?;
+    let destinations = plan
+        .create
+        .iter()
+        .map(|(path, _)| path)
+        .chain(plan.edit.iter().map(|(path, _, _)| path));
+    for path in destinations {
+        if !resolves_inside(&crate_dir, &base.join(path)) {
+            return Err(MakeError::Outside(path.clone()));
+        }
+    }
     for (path, _) in &plan.create {
         if base.join(path).exists() {
             return Err(MakeError::Exists(path.clone()));
@@ -426,6 +560,14 @@ fn preflight(base: &Path, plan: &Plan) -> Result<(), MakeError> {
         }
     }
     Ok(())
+}
+
+/// Whether `path` stays under `crate_dir` once symbolic links are followed: its deepest existing
+/// ancestor, itself included, is resolved, as a write would resolve it (review major).
+fn resolves_inside(crate_dir: &Path, path: &Path) -> bool {
+    path.ancestors()
+        .find_map(|ancestor| ancestor.canonicalize().ok())
+        .is_some_and(|resolved| resolved.starts_with(crate_dir))
 }
 
 /// One write to undo.
@@ -518,75 +660,6 @@ fn module_file(base: &Path, directory: &Path) -> PathBuf {
     }
 }
 
-/// `contents` with `pub mod name;` added: in alphabetical order within the last run of plain
-/// `mod` declarations, as rustfmt keeps them, or else at the end.
-pub(crate) fn with_declaration(contents: &str, name: &str) -> String {
-    let line = format!("pub mod {name};");
-    let mut lines: Vec<&str> = contents.lines().collect();
-    let plain = |line: &str| declared_name(line).is_some();
-    let block_end = lines.iter().rposition(|line| plain(line));
-    let index = block_end.map_or(lines.len(), |end| {
-        let start = lines[..=end]
-            .iter()
-            .rposition(|line| !plain(line))
-            .map_or(0, |index| index + 1);
-        (start..=end)
-            .find(|index| declared_name(lines[*index]).is_some_and(|existing| existing > name))
-            .unwrap_or(end + 1)
-    });
-    lines.insert(index, &line);
-    let mut updated = lines.join("\n");
-    updated.push('\n');
-    updated
-}
-
-/// The module a plain `mod name;` or `pub mod name;` line declares.
-fn declared_name(line: &str) -> Option<&str> {
-    let line = line.trim();
-    let rest = line.strip_prefix("pub mod ").or_else(|| line.strip_prefix("mod "))?;
-    rest.strip_suffix(';').map(str::trim)
-}
-
-/// How a module file declares the module `name`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Declaration {
-    /// It doesn't.
-    Missing,
-    /// `mod name;`, loaded from the usual file.
-    File,
-    /// `mod name { .. }`: the module's children are inline, not in files.
-    Inline,
-    /// `#[path = ..] mod name;`: the module is loaded from another file.
-    Path,
-}
-
-/// How `contents` declares the module `name`, with any visibility and attributes.
-pub(crate) fn declaration_of(contents: &str, name: &str) -> Declaration {
-    let mut previous = "";
-    for line in contents.lines().map(str::trim) {
-        let found = line.find("mod ").and_then(|index| {
-            let (before, after) = line.split_at(index);
-            let visibility = before.trim();
-            let rest = after["mod ".len()..].trim_start().strip_prefix(name)?.trim_start();
-            let declared = visibility.is_empty() || visibility.starts_with("pub") || visibility.starts_with("#[");
-            (declared && (rest.starts_with(';') || rest.starts_with('{'))).then_some((visibility, rest))
-        });
-        if let Some((visibility, rest)) = found {
-            return if rest.starts_with('{') {
-                Declaration::Inline
-            } else if visibility.contains("#[path") || previous.starts_with("#[path") {
-                Declaration::Path
-            } else {
-                Declaration::File
-            };
-        }
-        if !line.is_empty() {
-            previous = line;
-        }
-    }
-    Declaration::Missing
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,21 +724,16 @@ mod tests {
             "tests is a file, not a directory"
         );
         assert_eq!(MakeError::Manifest("bad".into()).to_string(), "bad");
-        let inline = MakeError::Unsupported {
+        let unsupported = MakeError::Unsupported {
             file: "src/lib.rs".into(),
             module: "actions".into(),
-            inline: true,
+            reason: "more than once".into(),
         };
-        assert!(
-            inline.to_string().starts_with("src/lib.rs declares `actions` inline"),
-            "{inline}"
+        assert_eq!(
+            unsupported.to_string(),
+            "src/lib.rs declares `actions` more than once, so the generator can't tell where a new file \
+             under it belongs; declare it as `pub mod actions;`, or choose another CEREBRA_ROOT"
         );
-        let path = MakeError::Unsupported {
-            file: "src/lib.rs".into(),
-            module: "actions".into(),
-            inline: false,
-        };
-        assert!(path.to_string().contains("with `#[path = ..]`"), "{path}");
     }
 
     #[test]
@@ -743,42 +811,183 @@ mod tests {
         assert!(missing.starts_with("Cargo.toml can't be read"), "{missing}");
     }
 
+    /// The new file and every module file, after generating `name` as an action under `root`.
+    fn generated_with(base: &Path, root: &str, name: &str) -> Result<Vec<(PathBuf, String)>, MakeError> {
+        let config = CerebraConfig {
+            root: Some(root.into()),
+            ..config()
+        };
+        let request = Request {
+            name,
+            ..Request::default()
+        };
+        let generated = generate(base, &config, Kind::Action, &request)?;
+        Ok(generated
+            .created
+            .into_iter()
+            .chain(generated.declared)
+            .map(|path| {
+                let contents = std::fs::read_to_string(base.join(&path)).unwrap();
+                (path, contents)
+            })
+            .collect())
+    }
+
     #[test]
-    fn declarations_are_found_and_inserted_in_order() {
-        assert_eq!(declaration_of("pub mod cerebra;", "cerebra"), Declaration::File);
-        assert_eq!(declaration_of("pub(crate) mod cerebra ;", "cerebra"), Declaration::File);
+    fn custom_layouts_are_followed() {
+        let base = scratch("layouts");
+        std::fs::create_dir_all(base.join("src/custom")).unwrap();
+        std::fs::create_dir_all(base.join("src/nested")).unwrap();
+        std::fs::write(
+            base.join("src/lib.rs"),
+            "#[path = \"custom/logic_root.rs\"]\npub mod logic;\n\npub mod inline_app {\n    //! Inline.\n}\n\npub mod outer {\n    #[path = \"deep.rs\"]\n    pub mod deep;\n}\n\npub mod nested;\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("src/custom/logic_root.rs"), "//! Logic.\n").unwrap();
+        std::fs::create_dir_all(base.join("src/outer")).unwrap();
+        std::fs::write(base.join("src/outer/deep.rs"), "").unwrap();
+        std::fs::write(base.join("src/nested.rs"), "pub mod app {}\n").unwrap();
+
+        // `#[path]` in a mod-rs file: relative to its directory; the children sit next to it.
+        let files = generated_with(&base, "logic", "archive").unwrap();
         assert_eq!(
-            declaration_of("#[cfg(test)] mod cerebra;", "cerebra"),
-            Declaration::File
+            files,
+            [
+                (
+                    PathBuf::from("src/custom/actions/mod.rs"),
+                    "pub mod archive;\n".to_owned()
+                ),
+                (
+                    PathBuf::from("src/custom/actions/archive.rs"),
+                    std::fs::read_to_string(base.join("src/custom/actions/archive.rs")).unwrap()
+                ),
+                (
+                    PathBuf::from("src/custom/logic_root.rs"),
+                    "//! Logic.\npub mod actions;\n".to_owned()
+                ),
+            ]
         );
-        assert_eq!(declaration_of("  mod cerebra {", "cerebra"), Declaration::Inline);
-        assert_eq!(declaration_of("pub mod cerebra {}", "cerebra"), Declaration::Inline);
+        // An inline module: the declaration goes in its block, the files under its name.
+        let files = generated_with(&base, "inline_app", "notify").unwrap();
+        assert_eq!(files[0].0, PathBuf::from("src/inline_app/actions/mod.rs"));
+        assert_eq!(files[1].0, PathBuf::from("src/inline_app/actions/notify.rs"));
+        assert_eq!(files[2].0, PathBuf::from("src/lib.rs"));
+        let lib = &files[2].1;
+        assert!(
+            lib.contains("pub mod inline_app {\n    //! Inline.\n    pub mod actions;\n}"),
+            "{lib}"
+        );
+        // `#[path]` inside an inline module: relative to the module directory.
+        let files = generated_with(&base, "outer/deep", "audit").unwrap();
+        assert_eq!(files[0].0, PathBuf::from("src/outer/actions/mod.rs"));
         assert_eq!(
-            declaration_of("#[path = \"x.rs\"] mod cerebra;", "cerebra"),
-            Declaration::Path
+            files[2],
+            (PathBuf::from("src/outer/deep.rs"), "pub mod actions;\n".to_owned())
         );
+        // An inline module in a non-mod-rs file: under the file's own directory.
+        let files = generated_with(&base, "nested/app", "ship").unwrap();
+        assert_eq!(files[1].0, PathBuf::from("src/nested/app/actions/ship.rs"));
+        assert_eq!(files[2].1, "pub mod app {\n    pub mod actions;\n}\n");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn paths_are_normalized_inside_the_crate() {
         assert_eq!(
-            declaration_of("#[path = \"x.rs\"]\n\npub mod cerebra;", "cerebra"),
-            Declaration::Path
+            normalized(Path::new("./src/a/../b.rs")),
+            Some(PathBuf::from("src/b.rs"))
         );
+        assert_eq!(normalized(Path::new("src/../../x.rs")), None);
+        assert_eq!(normalized(Path::new("/x.rs")), None);
+    }
+
+    #[test]
+    fn the_plan_is_read_and_updated_where_it_already_is() {
+        let base = scratch("planned");
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        std::fs::write(base.join("src/lib.rs"), "old\n").unwrap();
+        let mut plan = Plan::default();
+        record(&base, &mut plan, Path::new("src/new.rs"), String::new(), "a\n".into());
+        record(&base, &mut plan, Path::new("src/lib.rs"), "old\n".into(), "b\n".into());
+        assert_eq!(planned(&base, &plan, Path::new("src/new.rs")).unwrap(), "a\n");
+        assert_eq!(planned(&base, &plan, Path::new("src/lib.rs")).unwrap(), "b\n");
+        record(&base, &mut plan, Path::new("src/new.rs"), "a\n".into(), "c\n".into());
+        record(&base, &mut plan, Path::new("src/lib.rs"), "b\n".into(), "d\n".into());
+        assert_eq!(plan.create, [(PathBuf::from("src/new.rs"), "c\n".to_owned())]);
         assert_eq!(
-            declaration_of("pub mod cerebra_extra;", "cerebra"),
-            Declaration::Missing
+            plan.edit,
+            [(PathBuf::from("src/lib.rs"), "old\n".to_owned(), "d\n".to_owned())],
+            "the original contents are kept for the undo"
         );
-        assert_eq!(declaration_of("// mod cerebra;", "cerebra"), Declaration::Missing);
-        assert_eq!(declaration_of("use crate::cerebra;", "cerebra"), Declaration::Missing);
-        assert_eq!(with_declaration("", "b"), "pub mod b;\n");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Review major: `#[path]` on an inline module sets its directory.
+    #[test]
+    fn a_relocated_inline_module_is_followed() {
+        let base = scratch("relocated-inline");
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        std::fs::write(base.join("src/lib.rs"), "#[path = \"relocated\"]\npub mod logic {}\n").unwrap();
+        let files = generated_with(&base, "logic", "archive").unwrap();
+        assert_eq!(files[0].0, PathBuf::from("src/relocated/actions/mod.rs"));
+        assert_eq!(files[1].0, PathBuf::from("src/relocated/actions/archive.rs"));
+        let lib = &files[2].1;
         assert_eq!(
-            with_declaration("pub mod a;\npub mod c;\n", "b"),
-            "pub mod a;\npub mod b;\npub mod c;\n"
+            lib,
+            "#[path = \"relocated\"]\npub mod logic {\n    pub mod actions;\n}\n"
         );
-        assert_eq!(with_declaration("pub mod a;\n", "z"), "pub mod a;\npub mod z;\n");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Review major: a `#[path]` through a symbolic link that leaves the crate is refused before
+    /// anything is written, in the crate or outside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_out_of_the_crate_is_refused() {
+        let base = scratch("symlinked");
+        let sibling = scratch("sibling");
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        std::fs::write(sibling.join("logic.rs"), "//! A sibling checkout.\n").unwrap();
+        std::os::unix::fs::symlink(&sibling, base.join("src/shared")).unwrap();
+        let lib = "#[path = \"shared/logic.rs\"]\npub mod logic;\n";
+        std::fs::write(base.join("src/lib.rs"), lib).unwrap();
+        let error = generated_with(&base, "logic", "archive").unwrap_err();
+        assert_eq!(error, MakeError::Outside("src/shared/actions/mod.rs".into()));
+        assert!(error.to_string().contains("through a symbolic link"), "{error}");
         assert_eq!(
-            with_declaration("mod x;\n\nfn main() {}\npub mod m;\npub mod q;", "n"),
-            "mod x;\n\nfn main() {}\npub mod m;\npub mod n;\npub mod q;\n",
-            "the last run of declarations"
+            std::fs::read_to_string(sibling.join("logic.rs")).unwrap(),
+            "//! A sibling checkout.\n"
         );
-        assert_eq!(with_declaration("//! Docs.", "a"), "//! Docs.\npub mod a;\n");
+        assert!(!sibling.join("actions").exists());
+        assert_eq!(std::fs::read_to_string(base.join("src/lib.rs")).unwrap(), lib);
+        std::fs::remove_dir_all(&base).unwrap();
+        std::fs::remove_dir_all(&sibling).unwrap();
+    }
+
+    #[test]
+    fn layouts_that_can_t_be_followed_safely_are_refused() {
+        let base = scratch("refused");
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        let refused = |lib: &str, root: &str| {
+            std::fs::write(base.join("src/lib.rs"), lib).unwrap();
+            generated_with(&base, root, "notify").unwrap_err().to_string()
+        };
+        assert!(refused("#[cfg_attr(test, path = \"t.rs\")]\nmod logic;\n", "logic").contains("cfg_attr"));
+        assert!(refused("#[path = \"../../elsewhere.rs\"]\nmod logic;\n", "logic").contains("outside the crate"));
+        assert!(refused("#[path = \"/abs.rs\"]\nmod logic;\n", "logic").contains("outside the crate"));
+        assert!(refused("mod actions {\n    mod notify {}\n}\n", "").contains("inline already"));
+        assert!(refused("#[path = \"a\\\\b\"]\nmod logic {}\n", "logic").contains("isn't a plain or raw string"));
+        assert!(refused("#[path = \"../..\"]\nmod logic {}\n", "logic").contains("outside the crate"));
+        std::fs::write(
+            base.join("src/lib.rs"),
+            "pub mod actions {\n    #[path = \"./n.rs\"]\n    mod notify;\n}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            generated_with(&base, "", "notify"),
+            Err(MakeError::Exists("src/actions/n.rs".into()))
+        );
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -848,14 +1057,18 @@ mod tests {
             generate(&base, &config(), Kind::Query, &query),
             Err(MakeError::Blocked("src/queries".into()))
         );
-        std::fs::write(base.join("src/lib.rs"), "pub mod workflows {}\n").unwrap();
+        std::fs::write(
+            base.join("src/lib.rs"),
+            "#[cfg(unix)]\npub mod workflows;\n#[cfg(not(unix))]\npub mod workflows;\n",
+        )
+        .unwrap();
         let workflow = Request {
             name: "Checkout",
             ..Request::default()
         };
         assert!(matches!(
             generate(&base, &config(), Kind::Workflow, &workflow),
-            Err(MakeError::Unsupported { inline: true, .. })
+            Err(MakeError::Unsupported { reason, .. }) if reason.contains("more than once")
         ));
         std::fs::remove_dir_all(&base).unwrap();
     }

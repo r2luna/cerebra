@@ -9,6 +9,7 @@
 //! serializer (`serde_json`, Laravel's queue, a log formatter, or a `serde_json` call inside a
 //! user's serde hook running in the middle of a Cerebra walk) only ever sees `"[redacted]"`.
 
+mod nested;
 mod secrets;
 mod walker;
 
@@ -21,6 +22,7 @@ use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
+pub use nested::{Collect, Nested, NestedPayload, NotNested};
 pub use secrets::{Secrets, WITHHELD};
 use walker::{WalkError, Walker};
 

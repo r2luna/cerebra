@@ -52,6 +52,8 @@ pub(crate) struct Item {
     pub(crate) markers: Vec<&'static str>,
     pub(crate) steps: Vec<Step>,
     pub(crate) fields: Vec<FieldInfo>,
+    /// The subdirectory it's grouped under, Brain's `group` (ADR 0009 D1).
+    pub(crate) group: Option<String>,
 }
 
 /// The kind of an [`Item`].
@@ -69,14 +71,29 @@ pub(crate) struct Domain {
     pub(crate) items: Vec<Item>,
 }
 
-/// The domain of an item defined in `module`: the module before its `workflows`, `actions` or
-/// `queries` directory, unless that is the crate or the configured root.
-pub(crate) fn domain_of(module: &str, root: Option<&str>) -> String {
+impl ItemKind {
+    /// The directory items of this kind live in.
+    const fn directory(self) -> &'static str {
+        match self {
+            Self::Workflow => "workflows",
+            Self::Action => "actions",
+            Self::Query => "queries",
+        }
+    }
+}
+
+/// Where the kind directory of an item of `kind` is in `segments`: the last module named like
+/// it, so a root or a domain named like another kind, such as `CEREBRA_ROOT=actions` above
+/// `queries`, isn't taken for it (review minor).
+fn kind_index(segments: &[&str], kind: ItemKind) -> Option<usize> {
+    segments.iter().rposition(|segment| *segment == kind.directory())
+}
+
+/// The domain of an item of `kind` defined in `module`: the module before its kind directory,
+/// unless that is the crate or the configured root.
+pub(crate) fn domain_of(module: &str, kind: ItemKind, root: Option<&str>) -> String {
     let segments: Vec<&str> = module.split("::").collect();
-    let Some(index) = segments
-        .iter()
-        .position(|segment| ["workflows", "actions", "queries"].contains(segment))
-    else {
+    let Some(index) = kind_index(&segments, kind) else {
         return String::new();
     };
     // The root, as the generators name its module: renamed `<name>_app` when it would shadow
@@ -87,6 +104,22 @@ pub(crate) fn domain_of(module: &str, root: Option<&str>) -> String {
         Some((before, segment)) if before > 0 && !is_root(segment) => segment.to_owned(),
         _ => String::new(),
     }
+}
+
+/// The group of an item named `name` defined in `module`: the modules between its `workflows`,
+/// `actions` or `queries` directory and its own file, Brain's subdirectory (ADR 0009 D1). The
+/// file is the last module when it is named after the item, as the generators write it, so
+/// `actions/refunds/partial_refund.rs` is in `refunds`, and so is an item of `actions/refunds.rs`
+/// that isn't named `refunds`.
+pub(crate) fn group_of(module: &str, kind: ItemKind, name: &str) -> Option<String> {
+    let segments: Vec<&str> = module.split("::").collect();
+    let index = kind_index(&segments, kind)?;
+    let mut rest = &segments[index + 1..];
+    let file = super::make::snake(name);
+    if rest.last().is_some_and(|last| *last == file) {
+        rest = &rest[..rest.len() - 1];
+    }
+    (!rest.is_empty()).then(|| rest.join("/"))
 }
 
 /// The last segment of a path.
@@ -133,7 +166,7 @@ fn steps(steps: &[StepInfo], seen: &mut Vec<&'static str>) -> Vec<Step> {
 pub(crate) fn map(root: Option<&str>) -> Vec<Domain> {
     let mut domains: Vec<Domain> = Vec::new();
     let mut add = |module: &str, item: Item| {
-        let name = domain_of(module, root);
+        let name = domain_of(module, item.kind, root);
         match domains.iter_mut().find(|domain| domain.name == name) {
             Some(domain) => domain.items.push(item),
             None => domains.push(Domain {
@@ -159,6 +192,7 @@ pub(crate) fn map(root: Option<&str>) -> Vec<Domain> {
                 markers,
                 steps: steps(&(workflow.steps)(), &mut seen),
                 fields: fields(workflow.fields),
+                group: group_of(workflow.module, ItemKind::Workflow, workflow.name),
             },
         );
     }
@@ -179,6 +213,7 @@ pub(crate) fn map(root: Option<&str>) -> Vec<Domain> {
                 markers,
                 steps: Vec::new(),
                 fields: fields(action.fields),
+                group: group_of(module, ItemKind::Action, action.name),
             },
         );
     }
@@ -191,6 +226,7 @@ pub(crate) fn map(root: Option<&str>) -> Vec<Domain> {
                 name: query.name.to_owned(),
                 markers: Vec::new(),
                 steps: Vec::new(),
+                group: group_of(module, ItemKind::Query, query.name),
                 fields: query
                     .arguments
                     .iter()
@@ -199,6 +235,7 @@ pub(crate) fn map(root: Option<&str>) -> Vec<Domain> {
                         ty,
                         sensitive: false,
                         optional: false,
+                        model: None,
                     })
                     .collect(),
             },
@@ -279,19 +316,56 @@ pub(crate) fn lines(map: &[Domain], options: &Options) -> Option<Vec<String>> {
             };
             lines.push(format!("  <fg={DOMAIN};options=bold>{label}</>"));
         }
-        let last = items.len() - 1;
-        for (index, item) in items.iter().enumerate() {
-            item_lines(&mut lines, item, index == last, options);
-        }
-        if lines.last().is_some_and(|line| !line.is_empty()) {
-            lines.push(String::new());
-        }
+        grouped_lines(&mut lines, items, options);
+        blank(&mut lines);
     }
     Some(lines)
 }
 
-fn item_lines(lines: &mut Vec<String>, item: &Item, last: bool, options: &Options) {
-    let (prefix, child, prefix_width) = if options.use_domains {
+/// A blank line, unless the last one is blank already (Brain's `addNewLine`).
+fn blank(lines: &mut Vec<String>) {
+    if lines.last().is_some_and(|line| !line.is_empty()) {
+        lines.push(String::new());
+    }
+}
+
+/// A domain's items: those without a group first, then each group under its label, as a tree
+/// (Brain's `renderGroupedItems`). Groups are sorted by name.
+fn grouped_lines(lines: &mut Vec<String>, items: Vec<Item>, options: &Options) {
+    let mut ungrouped = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<Item>> = std::collections::BTreeMap::new();
+    for item in items {
+        match item.group.clone() {
+            Some(group) => groups.entry(group).or_default().push(item),
+            None => ungrouped.push(item),
+        }
+    }
+    list_lines(lines, &ungrouped, groups.is_empty(), options.use_domains, options);
+    if !ungrouped.is_empty() && !groups.is_empty() {
+        blank(lines);
+    }
+    let indent = if options.use_domains { "  " } else { "" };
+    let count = groups.len();
+    for (index, (group, items)) in groups.iter().enumerate() {
+        let label = escape(&group.replace('_', " ").to_uppercase());
+        lines.push(format!("{indent}<fg={DOMAIN};options=bold>{label}</>"));
+        list_lines(lines, items, true, true, options);
+        if index + 1 < count {
+            blank(lines);
+        }
+    }
+}
+
+/// Items one after the other; the last closes the tree when `close` (Brain's `renderItemList`).
+fn list_lines(lines: &mut Vec<String>, items: &[Item], close: bool, tree: bool, options: &Options) {
+    let last = items.len().saturating_sub(1);
+    for (index, item) in items.iter().enumerate() {
+        item_lines(lines, item, close && index == last, tree, options);
+    }
+}
+
+fn item_lines(lines: &mut Vec<String>, item: &Item, last: bool, tree: bool, options: &Options) {
+    let (prefix, child, prefix_width) = if tree {
         let (connector, continuation) = if last {
             ("└── ", "    ")
         } else {
@@ -392,15 +466,29 @@ mod tests {
     #[test]
     fn the_domain_is_the_module_before_the_kind_directory() {
         assert_eq!(
-            domain_of("app::cerebra::billing::workflows::checkout", Some("cerebra")),
+            domain_of(
+                "app::cerebra::billing::workflows::checkout",
+                ItemKind::Workflow,
+                Some("cerebra")
+            ),
             "billing"
         );
-        assert_eq!(domain_of("app::cerebra::workflows::checkout", Some("cerebra")), "");
-        assert_eq!(domain_of("app::logic::workflows::x", Some("app/logic")), "");
-        assert_eq!(domain_of("app::workflows::x", None), "", "the crate isn't a domain");
-        assert_eq!(domain_of("app::billing::actions::x", None), "billing");
         assert_eq!(
-            domain_of("app::elsewhere::x", Some("cerebra")),
+            domain_of("app::cerebra::workflows::checkout", ItemKind::Workflow, Some("cerebra")),
+            ""
+        );
+        assert_eq!(
+            domain_of("app::logic::workflows::x", ItemKind::Workflow, Some("app/logic")),
+            ""
+        );
+        assert_eq!(
+            domain_of("app::workflows::x", ItemKind::Workflow, None),
+            "",
+            "the crate isn't a domain"
+        );
+        assert_eq!(domain_of("app::billing::actions::x", ItemKind::Action, None), "billing");
+        assert_eq!(
+            domain_of("app::elsewhere::x", ItemKind::Action, Some("cerebra")),
             "",
             "outside the layout"
         );
@@ -417,7 +505,9 @@ mod tests {
                 ty: "SensitiveString",
                 sensitive: true,
                 optional: false,
+                model: None,
             }],
+            group: None,
         }
     }
 
@@ -525,5 +615,173 @@ mod tests {
             ]
         );
         assert_eq!(super::lines(&[], &options), None, "Brain's \"The brain map is empty\"");
+    }
+
+    #[test]
+    fn the_group_is_the_subdirectory_below_the_kind() {
+        assert_eq!(
+            group_of("app::billing::actions::charge", ItemKind::Action, "charge"),
+            None,
+            "its own file"
+        );
+        assert_eq!(
+            group_of("app::billing::actions", ItemKind::Action, "charge"),
+            None,
+            "declared in the kind"
+        );
+        assert_eq!(
+            group_of(
+                "app::billing::actions::refunds::partial_refund",
+                ItemKind::Action,
+                "partial_refund"
+            ),
+            Some("refunds".to_owned())
+        );
+        assert_eq!(
+            group_of("app::actions::refunds", ItemKind::Action, "partial_refund"),
+            Some("refunds".to_owned()),
+            "a file that holds several items"
+        );
+        assert_eq!(
+            group_of(
+                "app::workflows::admin::users::register_user",
+                ItemKind::Workflow,
+                "RegisterUser"
+            ),
+            Some("admin/users".to_owned())
+        );
+        assert_eq!(
+            group_of("app::elsewhere::x", ItemKind::Action, "x"),
+            None,
+            "outside the layout"
+        );
+        // Review minor: `CEREBRA_ROOT=actions` above a query's `queries` directory.
+        assert_eq!(
+            group_of("app::actions::queries::open_orders", ItemKind::Query, "open_orders"),
+            None
+        );
+        assert_eq!(
+            domain_of("app::actions::queries::open_orders", ItemKind::Query, Some("actions")),
+            ""
+        );
+        assert_eq!(
+            domain_of(
+                "app::actions::billing::queries::totals",
+                ItemKind::Query,
+                Some("actions")
+            ),
+            "billing"
+        );
+        assert_eq!(
+            group_of("app::actions::billing::queries::totals", ItemKind::Query, "totals"),
+            None
+        );
+    }
+
+    fn grouped(kind: ItemKind, name: &str, group: Option<&str>) -> Item {
+        Item {
+            kind,
+            name: name.to_owned(),
+            markers: vec![],
+            steps: vec![],
+            fields: vec![],
+            group: group.map(ToOwned::to_owned),
+        }
+    }
+
+    fn brain_width(domains: bool) -> Options {
+        Options {
+            use_domains: domains,
+            width: 71,
+            ..Options::default()
+        }
+    }
+
+    /// `PrinterTest` "should group items by subdirectory with domain headers".
+    #[test]
+    fn brain_s_groups_without_domains() {
+        let map = vec![Domain {
+            name: String::new(),
+            items: vec![
+                grouped(ItemKind::Workflow, "RootWorkflow", None),
+                grouped(ItemKind::Action, "AuthAction", Some("auth")),
+                grouped(ItemKind::Action, "AuthAction2", Some("auth")),
+                grouped(ItemKind::Query, "AuthQuery", Some("auth")),
+            ],
+        }];
+        let lines = lines(&map, &brain_width(false)).unwrap();
+        assert_eq!(
+            lines,
+            [
+                format!(
+                    "<fg=blue;options=bold>FLOW</>  <fg=white>RootWorkflow</><fg=#6C7280> {}</>",
+                    "·".repeat(52)
+                ),
+                String::new(),
+                "<fg=#6C7280;options=bold>AUTH</>".to_owned(),
+                format!(
+                    "  <fg=#6C7280>├── </><fg=yellow;options=bold>ACTN</>  <fg=white>AuthAction</><fg=#6C7280> {}</>",
+                    "·".repeat(48)
+                ),
+                format!(
+                    "  <fg=#6C7280>├── </><fg=yellow;options=bold>ACTN</>  <fg=white>AuthAction2</><fg=#6C7280> {}</>",
+                    "·".repeat(47)
+                ),
+                format!(
+                    "  <fg=#6C7280>└── </><fg=green;options=bold>QERY</>  <fg=white>AuthQuery</><fg=#6C7280> {}</>",
+                    "·".repeat(49)
+                ),
+                String::new(),
+            ]
+        );
+    }
+
+    /// `PrinterTest` "should render multiple groups with separator between them".
+    #[test]
+    fn brain_s_groups_are_separated() {
+        let map = vec![Domain {
+            name: String::new(),
+            items: vec![
+                grouped(ItemKind::Action, "PayAction", Some("payment")),
+                grouped(ItemKind::Action, "AuthAction", Some("auth")),
+            ],
+        }];
+        let lines = plain(&lines(&map, &brain_width(false)).unwrap());
+        assert_eq!(
+            lines,
+            [
+                "AUTH".to_owned(),
+                format!("  └── ACTN  AuthAction {}", "·".repeat(48)),
+                String::new(),
+                "PAYMENT".to_owned(),
+                format!("  └── ACTN  PayAction {}", "·".repeat(49)),
+                String::new(),
+            ]
+        );
+    }
+
+    /// `PrinterTest` "should group items by subdirectory with domains enabled", and ungrouped
+    /// items before the groups keep the tree open.
+    #[test]
+    fn brain_s_groups_with_domains() {
+        let map = vec![Domain {
+            name: "my_domain".to_owned(),
+            items: vec![
+                grouped(ItemKind::Action, "Audit", None),
+                grouped(ItemKind::Action, "PayAction", Some("payment")),
+            ],
+        }];
+        let lines = plain(&lines(&map, &brain_width(true)).unwrap());
+        assert_eq!(
+            lines,
+            [
+                "  MY DOMAIN".to_owned(),
+                format!("  ├── ACTN  Audit {}", "·".repeat(53)),
+                String::new(),
+                "  PAYMENT".to_owned(),
+                format!("  └── ACTN  PayAction {}", "·".repeat(49)),
+                String::new(),
+            ]
+        );
     }
 }

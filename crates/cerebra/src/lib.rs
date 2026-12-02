@@ -81,6 +81,7 @@ mod resolve;
 mod run;
 mod runnable;
 mod runner;
+mod search;
 mod sensitive;
 mod step;
 mod workflow;
@@ -114,7 +115,7 @@ pub mod __private {
     pub use crate::IntoFlow;
     pub use crate::Resolve;
     pub use crate::registry::__steps as steps;
-    pub use crate::sensitive::{Secrets, snapshot};
+    pub use crate::sensitive::{Collect, Nested, NestedPayload, NotNested, Secrets, snapshot};
     pub use crate::workflow::Named;
 
     /// `W` as a step of another workflow.
@@ -214,6 +215,14 @@ pub mod __private {
     }
 
     pub use crate::dispatch::Delay;
+
+    /// Search model `M`'s table for `term`, for `cerebra:run` (ADR 0009 D3).
+    pub fn search_model<M: laravel::model::Model>(
+        query: laravel::db::Builder<M>,
+        term: &str,
+    ) -> crate::BoxFuture<'static, laravel::Result<Vec<crate::registry::Found>>> {
+        crate::search::search(query, term)
+    }
 
     /// Run a queued action in a worker.
     ///
