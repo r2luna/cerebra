@@ -54,10 +54,12 @@
 
 #![warn(missing_docs)]
 
+mod config;
 mod durable;
 mod error;
 pub mod events;
 mod flow;
+pub mod listeners;
 mod payload;
 mod provider;
 pub mod registry;
@@ -69,6 +71,7 @@ mod step;
 mod workflow;
 
 pub use cerebra_macros::{Payload, action, query, workflow};
+pub use config::CerebraConfig;
 pub use error::Error;
 pub use flow::{Flow, IntoFlow};
 pub use laravel::queue::JobId;

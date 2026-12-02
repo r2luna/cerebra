@@ -952,28 +952,17 @@ async fn workers_decrypt_stored_payloads(app: Application) -> laravel::Result<()
     Ok(())
 }
 
-/// A real database file (counter-named, leftovers removed), migrated with the jobs tables, and
+/// A real database file (counter-named, deleted with the application), migrated with the jobs tables, and
 /// the `database` queue: for running a real worker.
 fn with_a_real_queue() -> Application {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let file = std::env::temp_dir().join(format!(
-        "cerebra-sensitive-{}-{}.sqlite",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_file(&file);
-    Application::configure()
+    let builder = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([
-            ("DB_CONNECTION", "sqlite".to_owned()),
-            ("DATABASE_URL", format!("sqlite://{}?mode=rwc", file.display())),
-            ("QUEUE_CONNECTION", "database".to_owned()),
-        ])
+        .with_env("QUEUE_CONNECTION", "database")
         .with_migrations(storage_migrations())
         .with_providers(|providers| {
             providers.add(cerebra::CerebraServiceProvider);
-        })
-        .create()
+        });
+    common::database::on_a_file(builder, "sensitive").create()
 }
 
 /// F4 legacy (Brain `314e947`) through the real worker: a job row whose payload holds plain

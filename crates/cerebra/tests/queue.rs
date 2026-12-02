@@ -11,6 +11,9 @@
 )]
 #![allow(clippy::doc_markdown, reason = "doc comments quote PHP Brain's test names verbatim")]
 
+#[path = "common/database.rs"]
+mod database;
+
 use cerebra::events::{ActionError, ActionProcessed, ActionProcessing, ActionQueued, ActionSkipped, WorkflowError};
 use cerebra::prelude::*;
 use cerebra::{CerebraServiceProvider, Error, SensitiveString, StepKind};
@@ -426,23 +429,10 @@ fn app() -> Application {
         .create()
 }
 
-/// A real SQLite file (counter-named, leftovers removed) and the `database` queue: workflow
+/// A real SQLite file (counter-named, deleted with the application) and the `database` queue: workflow
 /// transactions are real root transactions, and `queue:work` runs a real worker.
 fn real() -> Application {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let file = std::env::temp_dir().join(format!(
-        "cerebra-queue-{}-{}.sqlite",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_file(&file);
-    base()
-        .with_envs([
-            ("DB_CONNECTION", "sqlite".to_owned()),
-            ("DATABASE_URL", format!("sqlite://{}?mode=rwc", file.display())),
-            ("QUEUE_CONNECTION", "database".to_owned()),
-        ])
-        .create()
+    database::on_a_file(base().with_env("QUEUE_CONNECTION", "database"), "queue").create()
 }
 
 // ------------------------------------------------------------------ dispatching (queue fake)

@@ -11,6 +11,9 @@
 )]
 #![allow(clippy::doc_markdown, reason = "doc comments quote PHP Brain's test names verbatim")]
 
+#[path = "common/database.rs"]
+mod database;
+
 use cerebra::events::{
     ActionCancelled, ActionError, ActionProcessed, ActionProcessing, ActionSkipped, WorkflowError, WorkflowProcessed,
     WorkflowProcessing,
@@ -386,40 +389,20 @@ fn stored() -> Application {
         .create()
 }
 
-/// A real SQLite file (counter-named, leftovers removed), the `database` queue and the
-/// `database` workflow store. Two applications on the same file stand for two processes.
-fn real(file: &std::path::Path) -> Application {
-    base()
-        .with_envs([
-            ("DB_CONNECTION", "sqlite".to_owned()),
-            ("DATABASE_URL", format!("sqlite://{}?mode=rwc", file.display())),
-            ("QUEUE_CONNECTION", "database".to_owned()),
-            ("WORKFLOW_STORE", "database".to_owned()),
-            // Both processes of a deployment share the key that encrypts stored payloads.
-            (
-                "APP_KEY",
-                "base64:J63qRTDLub5NuZvP+kb8YIorGS6qFYHKVo6u7179stY=".to_owned(),
-            ),
-        ])
-        .create()
+/// The `database` queue and workflow store, for a real SQLite file. Two applications on the
+/// same file stand for two processes.
+fn real(builder: ApplicationBuilder) -> ApplicationBuilder {
+    builder.with_envs([
+        ("QUEUE_CONNECTION", "database"),
+        ("WORKFLOW_STORE", "database"),
+        // Both processes of a deployment share the key that encrypts stored payloads.
+        ("APP_KEY", "base64:J63qRTDLub5NuZvP+kb8YIorGS6qFYHKVo6u7179stY="),
+    ])
 }
 
-fn real_file() -> std::path::PathBuf {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let file = std::env::temp_dir().join(format!(
-        "cerebra-durable-{}-{}.sqlite",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_file(&file);
-    file
-}
-
-/// The SQLite file of the queue test.
-static QUEUE_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
+/// A fresh SQLite file, deleted when the application is dropped (`common/database.rs`).
 fn queue_process() -> Application {
-    real(QUEUE_FILE.get_or_init(real_file))
+    database::on_a_file(real(base()), "durable").create()
 }
 
 /// How many times the listener of `with_a_processed_listener_failing_once` ran.
@@ -570,7 +553,6 @@ async fn the_workflow_queue_is_the_run_s_queue(app: Application) -> laravel::Res
         .await?;
     assert_eq!(status[0].try_get::<String>("status")?, "completed");
     assert_eq!(status[0].try_get::<String>("queue")?, "strava");
-    let _ = std::fs::remove_file(QUEUE_FILE.get().expect("the file"));
     Ok(())
 }
 
@@ -1058,11 +1040,14 @@ async fn stored_workflow_rows_hold_no_secret(app: Application) -> laravel::Resul
 
 // ------------------------------------------------------------------ a real worker
 
-/// The SQLite file of the crash-and-resume test, which two applications share.
-static RESUME_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// The database of the crash-and-resume test, which two applications share. The first one owns
+/// the file, which is deleted when it is dropped at the end of the test.
+static RESUME_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 fn first_process() -> Application {
-    real(RESUME_FILE.get_or_init(real_file))
+    let file = database::TempDatabase::new("durable");
+    RESUME_URL.set(file.url()).expect("one crash-and-resume test");
+    database::owning(real(base()), file).create()
 }
 
 /// Crash and resume: a worker runs the first advance and the run sleeps; its wake-up job is
@@ -1078,8 +1063,12 @@ async fn a_run_resumes_in_a_new_process_after_its_job_is_lost(first: Application
     let lost = laravel::db::query!("DELETE FROM jobs").delete().await?;
     assert_eq!(lost, 1, "the wake-up job");
 
-    let file = RESUME_FILE.get().expect("the file");
-    let second = real(file);
+    let second = real(base())
+        .with_envs([
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", RESUME_URL.get().expect("the file")),
+        ])
+        .create();
     // The test clock is frozen: move the new process past the delay.
     second.travel(1.minutes());
     second.command("workflow:recover").await.assert_successful();
@@ -1095,6 +1084,5 @@ async fn a_run_resumes_in_a_new_process_after_its_job_is_lost(first: Application
         })
         .await?;
     drop(second);
-    let _ = std::fs::remove_file(file);
     Ok(())
 }

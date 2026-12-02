@@ -80,6 +80,8 @@ Tests: `a_workflow_can_run_without_a_payload`, `an_invalid_payload_is_rejected_b
   `#[derive(Status)]`. It's explicit at the only place Cerebra creates the error, and the
   derive's logic lives in an `inventory` static that coverage can't measure.
 
+Over HTTP, the error renders like Laravel's own invalid input: see [ADR 0006](0006-config-provider.md) D4.
+
 Tests: `an_invalid_payload_is_rejected_before_the_first_step` (422, `downcast_ref`, no
 events), `a_validation_that_cannot_run_is_not_an_invalid_payload`,
 `the_payload_is_validated_before_the_action`.

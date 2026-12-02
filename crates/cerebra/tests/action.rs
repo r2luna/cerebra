@@ -128,7 +128,7 @@ async fn the_payload_is_validated_before_the_action(_app: Application) -> larave
     for (payload, field) in [(person("", 30), "name"), (person("Jane", 12), "age")] {
         let mut payload = payload;
         let error = rename::run(&mut payload).await.expect_err("the payload is invalid");
-        let Some(Error::InvalidPayload { target, errors }) = error.downcast_ref::<Error>() else {
+        let Some(Error::InvalidPayload { target, errors, .. }) = error.downcast_ref::<Error>() else {
             panic!("expected InvalidPayload, got {error}");
         };
         assert_eq!(*target, rename::NAME);

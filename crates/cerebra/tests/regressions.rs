@@ -133,25 +133,13 @@ impl Workflow for Other {
 /// transaction is a real root transaction, so commits and rollbacks are real. (Under
 /// `refresh_database` it would be a savepoint inside the test's uncommitted transaction.)
 fn on_a_real_database() -> ApplicationBuilder {
-    // A counter, not the clock: tests run in parallel threads and two of them can read the same
-    // timestamp, which would make them share one database file.
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let file = std::env::temp_dir().join(format!(
-        "cerebra-{}-{}.sqlite",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    // A leftover file from an earlier process with the same pid would not start empty.
-    let _ = std::fs::remove_file(&file);
-    Application::configure()
+    let builder = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([
-            ("DB_CONNECTION", "sqlite".to_owned()),
-            ("DATABASE_URL", format!("sqlite://{}?mode=rwc", file.display())),
-        ])
         .with_providers(|providers| {
             providers.add(CerebraServiceProvider);
-        })
+        });
+    // A fresh file, deleted when the application is dropped (`common::database`).
+    common::database::on_a_file(builder, "regressions")
 }
 
 fn real_database() -> Application {

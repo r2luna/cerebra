@@ -10,6 +10,8 @@ It's a port of the *model*, not a line-by-line translation.
   `0004-queues.md` records queued actions, `Workflow::dispatch` and their events.
   `0005-durable.md` records durable workflows (`#[cerebra::workflow(durable)]`): the Laravel
   `#[workflow]` adapter, step names, replay rules and redaction of stored workflow rows.
+  `0006-config-provider.md` records `CerebraConfig`, the provider, the log listeners and the
+  `422` rendering of `InvalidPayload`.
   `0003-core-runtime.md` records the sync runtime's decisions (validation, cancel, events,
   run context, `Inject<T>` parameters, coverage policy). `0002-sensitive.md` records
   sensitive data: the types, keys, redaction and the encrypted `Stored<T>` form.
@@ -52,8 +54,9 @@ Coverage notes (ADR 0003):
   (`tests/sensitive.rs`, `storage_migrations`).
 - Check flakiness with plain `cargo test --workspace` in a loop too, not only nextest: nextest
   runs each test in its own process, while `cargo test` runs a binary's tests on parallel
-  threads. Real-database tests use a fresh SQLite file named with an `AtomicU64` counter
-  and remove any leftover file (`tests/regressions.rs`, `on_a_real_database`). Tests that
+  threads. Real-database tests use `tests/common/database.rs`: a
+  `TempDatabase` named with an `AtomicU64` counter, owned by the application as a service
+  instance and deleted on drop, so runs leave no file in the temp directory (`on_a_file`). Tests that
   install a `tracing` subscriber for a library span go in a test binary of their own
   (`tests/tracing.rs`, ADR 0003 D9).
 - `tests/ui/*.stderr` (trybuild) depend on the compiler version. Regenerate them with
@@ -89,6 +92,9 @@ The Rust toolchain version comes from `mise.toml`. Tests use in-memory SQLite
   step records the payload as `Stored<P>`, and every error handed back goes through
   `durable::handed`. Real-store tests use `WORKFLOW_STORE=database`; tests that span two
   applications share an `APP_KEY` and move the frozen clock with `travel`.
+- Logging (ADR 0006): log listeners write only what events carry (redacted snapshots and
+  messages), never a payload. Log tests use a capturing `tracing` layer in a test binary of
+  their own (`tests/logging.rs`).
 - Laravel's `#[job]`, `#[workflow]`, `Queueable` and `Newtype` reject generic types. Generate
   a concrete wrapper per action or workflow and call generic runtime functions from it
   (ADR 0001, Q4 and Q5).

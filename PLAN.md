@@ -346,10 +346,16 @@ Application::configure()
 - Tests use `workflow::fake()` / `app.workflow(..)`. One crash-and-resume test uses a real
   worker.
 
-### Phase 5: Config and provider
-- `CerebraConfig` section and `CerebraServiceProvider`
-  (`config.discover`, `app.discover`, `app.events().discover`).
-- Log listeners gated on `CEREBRA_LOG_ENABLED`.
+### Phase 5: Config and provider — **done, see ADR 0006**
+- `CerebraConfig` section (`CEREBRA_ROOT`, `CEREBRA_USE_DOMAINS`, `CEREBRA_USE_SUFFIX`, the
+  three suffixes, `CEREBRA_LOG_ENABLED`) and `CerebraServiceProvider`
+  (`config.discover`, `app.discover`, `app.events().discover`). The flat layout is
+  `CEREBRA_ROOT=.`, because an empty variable counts as unset.
+- Log listeners for every lifecycle event, gated on `CEREBRA_LOG_ENABLED`, with Brain's
+  messages; errors log at `error`, and only redacted data is logged.
+- `InvalidPayload` renders as Laravel's own invalid input, and only for a `422`: a JSON body, or
+  a redirect back with errors. The old input is the payload's redacted snapshot, never a raw
+  request value.
 
 ### Phase 6: Console
 - `make:workflow`, `make:action`, `make:query` and `--test`, honoring

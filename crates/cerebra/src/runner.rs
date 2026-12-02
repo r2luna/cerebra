@@ -5,6 +5,8 @@ use laravel::validation::{InvalidInput, ValidationError};
 
 use std::future::Future;
 
+use serde_json::Value;
+
 use laravel::queue::JobId;
 
 use crate::events::{
@@ -134,12 +136,12 @@ pub(crate) async fn run_action<P: Payload>(step: Step<P>, payload: &mut P) -> la
 
 pub(crate) async fn validate<P: Payload>(target: &'static str, payload: &P) -> laravel::Result<()> {
     let result = payload.validate().await;
-    let secrets = if result.is_err() {
-        payload.__secrets()
+    let (secrets, snapshot) = if result.is_err() {
+        (payload.__secrets(), payload.snapshot())
     } else {
-        Secrets::default()
+        (Secrets::default(), Value::Null)
     };
-    validated(target, result, &secrets)
+    validated(target, result, &secrets, snapshot)
 }
 
 /// Not generic, so one copy handles every payload type.
@@ -147,12 +149,24 @@ pub(crate) async fn validate<P: Payload>(target: &'static str, payload: &P) -> l
 /// A custom rule may quote the value it rejects, so every message of Cerebra's own 422 is
 /// redacted with the payload's secrets (ADR 0002 D6). A rule that couldn't run (`Failed`)
 /// returns its own error to the caller unchanged, like an action's.
-fn validated(target: &'static str, result: Result<(), ValidationError>, secrets: &Secrets) -> laravel::Result<()> {
+fn validated(
+    target: &'static str,
+    result: Result<(), ValidationError>,
+    secrets: &Secrets,
+    snapshot: Value,
+) -> laravel::Result<()> {
     match result {
         Ok(()) => Ok(()),
         Err(ValidationError::Invalid(errors)) => {
             let errors = scrubbed(&errors, secrets);
-            Err(laravel::Error::new(422, Error::InvalidPayload { target, errors }))
+            Err(laravel::Error::new(
+                422,
+                Error::InvalidPayload {
+                    target,
+                    errors,
+                    snapshot,
+                },
+            ))
         }
         Err(ValidationError::Failed(error)) => Err(error),
     }

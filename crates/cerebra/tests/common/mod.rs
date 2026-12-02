@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod database;
+
 use cerebra::CerebraServiceProvider;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;

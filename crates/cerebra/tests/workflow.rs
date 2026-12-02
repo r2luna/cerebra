@@ -502,7 +502,7 @@ async fn an_invalid_payload_is_rejected_before_the_first_step(_app: Application)
     })
     .await
     .expect_err("the payload is invalid");
-    let Some(Error::InvalidPayload { target, errors }) = error.downcast_ref::<Error>() else {
+    let Some(Error::InvalidPayload { target, errors, .. }) = error.downcast_ref::<Error>() else {
         panic!("expected InvalidPayload, got {error}");
     };
     assert_eq!(*target, Register::NAME);
