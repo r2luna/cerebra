@@ -192,6 +192,9 @@ standalone action.
 - **Nested workflows** emit `ActionSkipped`, `ActionCancelled` and `ActionError` under their
   own name, but no `ActionProcessing`/`ActionProcessed`. That matches Brain, which only
   finalizes `Action` instances.
+- **Superseded by ADR 0002, D6 (Phase 2).** Action events now also carry a redacted
+  `payload` snapshot, and both error events carry a `message` redacted by value. The
+  paragraph below records the Phase 1 interim rule.
 - **Error events carry no message text.** `ActionError` and `WorkflowError` publish the
   error's HTTP `status` (plus `committed` on `WorkflowError`), never its message. Messages
   can contain credentials from the payload, and database errors can contain bound values
@@ -245,6 +248,13 @@ cleanup), `dropping_a_suspended_run_leaves_no_current_run`, `a_sibling_run_has_n
 `current_run_is_none_outside_the_application`. `steps_run_inside_a_workflow_span`
 installs a capturing subscriber and asserts that the step runs inside `cerebra.workflow`
 with the exact `workflow` and `run_id` fields.
+
+That test now lives alone in `tests/tracing.rs` (Phase 2). In `workflow.rs` it failed about
+1 run in 20 under plain `cargo test`, never under nextest. The reason: tracing caches
+"does any subscriber listen?" per callsite, for the whole process. Another test thread
+could reach the span's callsite before the test's thread-local subscriber existed.
+`rebuild_interest_cache()` alone still failed 3 times in 60. A test binary of its own has
+no other threads, and passed 60 of 60.
 
 ### D10. `Inject<T>` parameters, resolved with `laravel::resolve`
 

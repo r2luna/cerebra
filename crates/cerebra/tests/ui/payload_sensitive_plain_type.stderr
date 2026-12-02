@@ -1,0 +1,14 @@
+error[E0277]: a `#[sensitive]` field of type `std::string::String` would show its value
+ --> tests/ui/payload_sensitive_plain_type.rs:5:19
+  |
+5 |     pub password: String,
+  |                   ^^^^^^ this type prints and serializes its value
+  |
+  = help: the trait `Redacted` is not implemented for `std::string::String`
+  = note: use `cerebra::SensitiveString` (validatable) or `cerebra::Sensitive<T>`
+  = help: the following other types implement trait `Redacted`:
+            Box<T>
+            Sensitive<T>
+            SensitiveString
+            Vec<T>
+            std::option::Option<T>

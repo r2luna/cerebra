@@ -8,15 +8,18 @@
 //! use cerebra::prelude::*;
 //! use laravel::container::Inject;
 //! use laravel::validation::Validate;
+//! use serde::Serialize;
 //!
 //! # pub struct Users;
 //! # impl Users {
 //! #     pub async fn create(&self, _email: &str) -> laravel::Result<i64> { Ok(1) }
 //! # }
-//! #[derive(Debug, Clone, Validate, cerebra::Payload)]
+//! #[derive(Debug, Clone, Serialize, Validate, cerebra::Payload)]
 //! pub struct RegisterUser {
 //!     #[validate(required, email)]
 //!     pub email: String,
+//!     #[validate(required, min_length(8))]
+//!     pub password: SensitiveString,
 //!     pub user_id: Option<i64>,
 //! }
 //!
@@ -38,7 +41,11 @@
 //! }
 //!
 //! # async fn example() -> laravel::Result<()> {
-//! let payload = RegisterUser { email: "taylor@laravel.com".into(), user_id: None };
+//! let payload = RegisterUser {
+//!     email: "taylor@laravel.com".into(),
+//!     password: "correct horse".into(),
+//!     user_id: None,
+//! };
 //! let payload = RegisterUserWorkflow::run(payload).await?;
 //! # Ok(())
 //! # }
@@ -56,6 +63,7 @@ pub mod registry;
 mod resolve;
 mod run;
 mod runner;
+mod sensitive;
 mod step;
 mod workflow;
 
@@ -66,23 +74,26 @@ pub use payload::Payload;
 pub use provider::CerebraServiceProvider;
 pub use resolve::Resolve;
 pub use run::{CurrentRun, current_run};
+pub use sensitive::{REDACTED, Redacted, Sensitive, SensitiveString, Stored, WITHHELD, redact};
 pub use step::{BoxFuture, Call, Step, StepKind, Steps};
 pub use workflow::Workflow;
 
 /// The types most Cerebra code needs. Attributes stay path-qualified
 /// (`#[cerebra::action]`), so nothing here clashes with `laravel::prelude`.
 pub mod prelude {
-    pub use crate::{Flow, Payload, Step, Steps, Workflow, steps};
+    pub use crate::{Flow, Payload, Sensitive, SensitiveString, Step, Steps, Workflow, steps};
 }
 
 /// Used by the macros' output. Not part of the public API.
 #[doc(hidden)]
 pub mod __private {
     pub use inventory;
+    pub use serde_json::Value;
 
     pub use crate::IntoFlow;
     pub use crate::Resolve;
     pub use crate::registry::__steps as steps;
+    pub use crate::sensitive::{Secrets, snapshot};
     pub use crate::workflow::Named;
 
     /// `W` as a step of another workflow.

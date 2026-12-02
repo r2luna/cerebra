@@ -81,14 +81,29 @@ impl Workflow for InsertWithFollowUp {
     }
 }
 
+/// Since Phase 2 a credential is declared sensitive in the payload, and error messages are
+/// redacted by value (ADR 0002).
+#[derive(Debug, serde::Serialize, laravel::validation::Validate, cerebra::Payload)]
+pub struct Credentials {
+    pub token: cerebra::SensitiveString,
+}
+
+#[cerebra::action]
+pub async fn reject_credentials(payload: &mut Credentials) -> laravel::Result<()> {
+    Err(laravel::abort_with(
+        422,
+        format!("Invalid token: {}", payload.token.expose()),
+    ))
+}
+
 #[cerebra::workflow]
 pub struct Reject;
 
 impl Workflow for Reject {
-    type Payload = Entry;
+    type Payload = Credentials;
 
-    fn steps() -> Steps<Entry> {
-        steps![reject_token]
+    fn steps() -> Steps<Credentials> {
+        steps![reject_credentials]
     }
 }
 
@@ -313,12 +328,15 @@ async fn a_failing_processing_listener_emits_workflow_error(_app: Application) {
     events.assert_dispatched_where::<WorkflowError>(|event| !event.committed && event.workflow == Other::NAME);
 }
 
-// ------------------------------------------------------------------ Major 3: no raw error text
+// ------------------------------------------------------------------ Major 3: no raw secrets (redacted by value since Phase 2)
 
 #[laravel::test(app = common::create)]
-async fn error_events_never_carry_the_error_message(_app: Application) {
+async fn error_events_never_carry_a_sensitive_value(_app: Application) {
     let events = event::fake();
-    let error = Reject::run(Entry::default()).await.expect_err("the token is rejected");
+    let credentials = Credentials {
+        token: "phase1-secret-marker".into(),
+    };
+    let error = Reject::run(credentials).await.expect_err("the token is rejected");
     assert!(
         error.to_string().contains("phase1-secret-marker"),
         "the caller keeps the original error: {error}"
@@ -329,6 +347,8 @@ async fn error_events_never_carry_the_error_message(_app: Application) {
     assert!(!format!("{:?}", *action[0]).contains("phase1-secret-marker"));
     assert!(!format!("{:?}", *workflow[0]).contains("phase1-secret-marker"));
     assert_eq!((action[0].status, workflow[0].status), (422, 422));
+    assert_eq!(action[0].message, "Invalid token: [redacted]");
+    assert_eq!(workflow[0].message, "Invalid token: [redacted]");
 }
 
 // ------------------------------------------------------------------ Minor: relative paths

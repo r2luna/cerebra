@@ -25,6 +25,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 tokio = { version = "1", default-features = false, features = ["rt"] }
 trybuild = "1"
+base64 = "0.22"
 uuid = { version = "1", features = ["v7", "serde"] }
 
 [workspace.lints.rust]

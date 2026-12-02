@@ -21,7 +21,7 @@ use laravel::event;
 use laravel::testing::prelude::*;
 use laravel::validation::Validate;
 
-#[derive(Debug, Clone, Validate, cerebra::Payload)]
+#[derive(Debug, Clone, serde::Serialize, Validate, cerebra::Payload)]
 pub struct Person {
     #[validate(required)]
     pub name: String,

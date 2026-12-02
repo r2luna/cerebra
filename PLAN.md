@@ -59,11 +59,11 @@ workflows, validation, logging, testing, configuration, development):
 | `addAction()` | `Steps::push(...)` builder | |
 | Sub-workflows in `$actions` | A workflow is itself a `Step<P>` | Cancel scope stays local, as in PHP |
 | `DB::beginTransaction` / `rollBack` | `db::transaction(async \|tx\| …)` | Queued actions dispatched inside it go out only after commit (built into Laravel Rust) |
-| `$chain = true` (Bus chain) | Run on a Laravel Rust **durable workflow** (`run.step(...)` per action) | Upgrade: retries, idempotency keys, resumability. `#[workflow]` can't be generic, so the macro emits a concrete `<Name>Durable` wrapper that calls a generic driver; each step records the payload snapshot (ADR 0001 Q5) |
+| `$chain = true` (Bus chain) | Run on a Laravel Rust **durable workflow** (`run.step(...)` per action) | Upgrade: retries, idempotency keys, resumability. `#[workflow]` can't be generic, so the macro emits a concrete `<Name>Durable` wrapper that calls a generic driver; each step records the whole payload as `Stored<P>` (encrypted, restorable; ADR 0001 Q5, ADR 0002 D5) |
 | `Workflow::run()` / `::dispatch()` | `RegisterUser::run(payload).await?` / `.dispatch().await?` | |
 | `abstract class Query` | `#[cerebra::query] pub async fn` | Leaves the function unchanged and registers it for `cerebra:show`; `Query::run(...)` is a plain call |
-| `#[Sensitive('a','b')]` + `SensitiveValue` | `Sensitive<T>` newtype + `#[sensitive]` field attribute | Redacting `Debug` / `Display`; **encrypted** `Serialize` (the queue and workflow store have no encryption of their own). `#[validate]` rules can't sit on a generic newtype in 0.1.4, so they go on plain fields (ADR 0001 Q3) |
-| `SensitiveValue::redact($msg)` | `cerebra::redact(&err, &payload)` used before emitting `Error` events | |
+| `#[Sensitive('a','b')]` + `SensitiveValue` | `SensitiveString` (validatable) / `Sensitive<T>` + `#[sensitive]` field attribute | Redacting `Debug` / `Display` / `Serialize`; encrypted only inside `cerebra::Stored<T>`, which queued and durable payloads use. Keys live on the payload type, so actions and nested workflows inherit them (ADR 0002) |
+| `SensitiveValue::redact($msg)` | `cerebra::redact(&message, &payload)`, used for the `message` of `ActionError`/`WorkflowError` | Longest secret first; action events carry a redacted payload `snapshot` (ADR 0002 D4, D6) |
 | `Context::add('process', [name, uuid])` | `tracing` span `cerebra.workflow{workflow, run_id}` + a task-local scoped to the run's future | UUID v7; nested runs see their own run and their parent; `cerebra::current_run()` returns `None` outside a run |
 | Events `Processing / Processed / Error / Skipped / Cancelled` | `#[derive(Event)]` structs under `cerebra::events` | Same names, two families: `Workflow*` and `Action*` |
 | `LogEventListener` (gated by `brain.log`) | `#[listener]` fns using `tracing::info!`, gated on `Section<CerebraConfig>` | |
@@ -87,8 +87,8 @@ use cerebra::prelude::*;
 pub struct RegisterUser {
     #[validate(required, email)]
     pub email: String,
-    #[sensitive] // redaction only; #[validate] rules go on plain fields (ADR 0001 Q3)
-    pub password: Sensitive<String>,
+    #[validate(required, min_length(8))] // runs against the real value (ADR 0002 D1)
+    pub password: SensitiveString,       // a sensitive key by type; `#[sensitive]` is optional
     pub plan: Plan,
     // Filled in by actions:
     #[serde(default)]
@@ -154,8 +154,10 @@ Design notes:
 - **Return types.** `()`, `Flow`, `Result<(), E>` or `Result<Flow, E>`.
 - **Durable replay.** Laravel replays `handle` from the top and skips recorded steps, so
   a `&mut P` mutation inside a completed step would be lost. Cerebra's generated step
-  clones the payload in, runs the action, and **returns the snapshot as the step's output**,
-  and the driver reassigns it on first run and on replay. Action authors keep `&mut P`.
+  clones the payload in, runs the action, and **returns the payload as `Stored<P>` as the
+  step's output**, and the driver reassigns it on first run and on replay. (Not
+  `Payload::snapshot()`: a snapshot is redacted, for lifecycle diagnostics only, and can't
+  be restored.) Action authors keep `&mut P`.
   Step names are the action names, with `#2`, `#3` for repeats (Laravel fails a run that
   reuses a step name). Lifecycle events and logs are emitted inside the step. `run_if`
   predicates are pure. Proven across a real suspend/advance in ADR 0001 Q5.
@@ -165,9 +167,15 @@ Design notes:
 - **Queued payloads** must be `Serialize + DeserializeOwned`. Rename and
   versioning rules follow the queue docs (`#[serde(default)]`, `#[serde(alias)]`).
   Laravel's queue envelope is plain `serde_json` with no encryption, and durable runs
-  store their input and every step output. So `Sensitive<T>` serializes **encrypted**,
-  and its plain value never appears through `Debug` or the logs. This repeats
-  the PHP fix in `314e947`.
+  store their input and every step output. `Sensitive<T>`/`SensitiveString` always
+  serialize as `"[redacted]"`; only inside **`Stored<P>`** is each one an encrypted,
+  versioned envelope. So every queued job and durable input or step output holds
+  `Stored<P>`, never `P` and never a snapshot (ADR 0002 D5). Plain values still
+  deserialize, which is the PHP fix in `314e947`.
+- **Raw errors at the Laravel boundary.** The caller of `run` gets an action's original
+  error. Phases 3 and 4 adapters must hand Laravel a **redacted** error (for
+  `failed_jobs.exception` and the workflow run's error), not that original
+  (ADR 0002 D7).
 
 ---
 
@@ -270,16 +278,34 @@ Application::configure()
   are now fixed and pinned by `tests/regressions.rs` (ADR 0003, "Review resolutions"). There
   are now 58 tests.
 
-### Phase 2: Sensitive data
-- Choose between a validatable concrete `SensitiveString` (`#[derive(Newtype)]`) and
-  validating plain fields before redaction (ADR 0001 Q3).
-- Encrypted serde representation for `Sensitive<T>` (queue and workflow store).
+### Phase 2: Sensitive data — **done, see ADR 0002**
+- **Result (2026-12-01):**
+  - `SensitiveString` (validatable, `Newtype`) and `Sensitive<T>`, both redacting
+    `Debug`/`Display`/`Serialize`.
+  - `#[sensitive]` and type-detected keys on `#[derive(cerebra::Payload)]`, plus
+    `#[payload(no_validate)]`.
+  - `cerebra::redact`, redacted payload snapshots in action events, and redacted `message`
+    on error events.
+  - `Stored<T>`: encrypted with `APP_KEY` via `laravel::crypt`, checked against the real
+    `jobs` and `workflow_runs` rows.
+  - 29 ported tests, plus a `trybuild` case. Payloads deriving `cerebra::Payload` now need
+    `Serialize`.
+  - **Review (2026-12-01):** the independent review asked for fixes first; both blockers,
+    all majors and all minors are resolved. The core moved to an explicit-handshake
+    serializer with per-walk frames and versioned per-wrapper envelopes. Enum payloads are
+    checked, and `Redacted` is sealed. Fixes are pinned by `tests/sensitive_review.rs`.
+    Documented limitations are in ADR 0002.
+- Decided: option A, a validatable concrete `SensitiveString` (`#[derive(Newtype)]`) plus a
+  generic `Sensitive<T>` for unvalidated values (ADR 0001 Q3, ADR 0002 D1).
+- Encrypted serde representation through `Stored<T>` (queue and workflow store, ADR 0002 D5).
 - `Sensitive<T>`, `#[sensitive]`, `redact()`, workflow → action inheritance.
 - Tests: port **all** of `SensitiveTest`, including the leak regressions from
   `f2871b4` and `314e947`. Add a test that `{:?}` of every event never
   contains the secret.
 
 ### Phase 3: Queues
+- Generated jobs hold `Stored<P>` and redact the error they return to Laravel's worker
+  (ADR 0002 D5, D7).
 - `#[cerebra::action(queued, queue, delay, tries, backoff)]` generates a
   `Queueable` job.
 - Workflow `queue = "…"` acts as the fallback queue, matching the PHP
@@ -292,8 +318,9 @@ Application::configure()
 - `#[cerebra::workflow(durable)]` (replaces `$chain = true`). Each action becomes
   `run.step("<action name>", …)`, with stable step names from the registry.
 - Document the replay rule: I/O happens only inside actions, never in `steps()`.
-- Step outputs are payload snapshots; unique step names (`action`, `action#2`); events
-  inside steps; default `.purge_when_finished()` because payloads are stored.
+- Step outputs are the payload as `Stored<P>` (never `snapshot()`); unique step names
+  (`action`, `action#2`); events inside steps; default `.purge_when_finished()` because
+  payloads are stored; errors handed to Laravel are redacted (ADR 0002 D7).
 - Tests use `workflow::fake()` / `app.workflow(..)`.
 
 ### Phase 5: Config and provider
@@ -310,6 +337,9 @@ Application::configure()
 - `cerebra:run [--rerun]`: target picker → payload prompts per field type,
   using `password` for sensitive fields → sync or queued → result. History goes
   in `storage/cerebra/history.json` with sensitive values never stored.
+  Port Brain `f2871b4`'s console fixes (ADR 0002, port coverage): hidden prompts for
+  sensitive keys, redacted result tables (F7), workflow-level sensitive flags (F8), masked
+  rerun previews (F9), and redacted run errors (F10).
 - Tests use `app.command("cerebra:show --filter=User")` with output assertions.
 
 ### Phase 7: Docs and release

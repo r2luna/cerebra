@@ -40,8 +40,9 @@ pub fn query(attribute: TokenStream, item: TokenStream) -> TokenStream {
     finish(query::expand(attribute.into(), item.into()))
 }
 
-/// Implement `cerebra::Payload` by running the payload's `laravel::validation::Validate` rules.
-#[proc_macro_derive(Payload)]
+/// Implement `cerebra::Payload`: validation through `laravel::validation::Validate`, redacted
+/// snapshots and secrets through `serde::Serialize`, and `#[sensitive]` field keys.
+#[proc_macro_derive(Payload, attributes(sensitive, payload))]
 pub fn payload(item: TokenStream) -> TokenStream {
     finish(payload::expand(item.into()))
 }

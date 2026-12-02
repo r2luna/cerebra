@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use tracing::Instrument as _;
@@ -8,6 +9,26 @@ tokio::task_local! {
     /// The run whose future is being polled. Scoped to that future, so it never leaks into
     /// sibling work in the same request, and disappears when the future is dropped.
     static CURRENT: CurrentRun;
+
+    /// Every sensitive value the run has seen so far, before and after each step, shared with
+    /// nested runs: error messages are redacted with all of them (ADR 0002 D6).
+    static SEEN: Arc<Mutex<Secrets>>;
+}
+
+use crate::sensitive::Secrets;
+
+/// Add `secrets` to the current run's, if a run is active.
+pub(crate) fn remember(secrets: &Secrets) {
+    let _ = SEEN.try_with(|seen| locked(seen).merge(secrets));
+}
+
+/// Every secret the current run has seen, or none outside a run.
+pub(crate) fn seen() -> Secrets {
+    SEEN.try_with(|seen| locked(seen).clone()).unwrap_or_default()
+}
+
+fn locked(seen: &Mutex<Secrets>) -> std::sync::MutexGuard<'_, Secrets> {
+    seen.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The workflow run the current code executes in.
@@ -36,6 +57,7 @@ pub(crate) struct Scope {
     pub(crate) workflow: &'static str,
     pub(crate) run_id: Uuid,
     pub(crate) parent: Option<Uuid>,
+    seen: Arc<Mutex<Secrets>>,
 }
 
 impl Scope {
@@ -44,6 +66,7 @@ impl Scope {
             workflow,
             run_id: Uuid::now_v7(),
             parent: current_run().map(|parent| parent.run_id),
+            seen: SEEN.try_with(Arc::clone).unwrap_or_default(),
         }
     }
 
@@ -54,6 +77,8 @@ impl Scope {
             run_id: self.run_id,
         };
         let span = tracing::info_span!("cerebra.workflow", workflow = self.workflow, run_id = %self.run_id);
-        CURRENT.scope(run, work.instrument(span)).await
+        CURRENT
+            .scope(run, SEEN.scope(Arc::clone(&self.seen), work.instrument(span)))
+            .await
     }
 }

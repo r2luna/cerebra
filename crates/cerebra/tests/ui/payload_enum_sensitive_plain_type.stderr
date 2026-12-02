@@ -1,0 +1,14 @@
+error[E0277]: a `#[sensitive]` field of type `String` would show its value
+ --> tests/ui/payload_enum_sensitive_plain_type.rs:6:16
+  |
+6 |         token: String,
+  |                ^^^^^^ this type prints and serializes its value
+  |
+  = help: the trait `Redacted` is not implemented for `String`
+  = note: use `cerebra::SensitiveString` (validatable) or `cerebra::Sensitive<T>`
+  = help: the following other types implement trait `Redacted`:
+            Box<T>
+            Sensitive<T>
+            SensitiveString
+            Vec<T>
+            std::option::Option<T>

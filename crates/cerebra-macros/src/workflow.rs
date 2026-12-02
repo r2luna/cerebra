@@ -73,6 +73,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
                 name: ::core::stringify!(#ident),
                 path: <#ident as ::cerebra::__private::Named>::NAME,
                 payload: ::core::any::type_name::<#payload>,
+                sensitive: <#payload as ::cerebra::Payload>::sensitive_keys,
                 steps: ::cerebra::__private::steps::<#ident>,
             }
         }

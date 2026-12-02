@@ -15,6 +15,8 @@ pub struct ActionInfo {
     pub path: &'static str,
     /// The payload's type name.
     pub payload: fn() -> &'static str,
+    /// The payload's sensitive fields (`cerebra::Payload::sensitive_keys`).
+    pub sensitive: fn() -> &'static [&'static str],
     /// Whether the action declares `run_if`.
     pub conditional: bool,
     /// The types of the parameters it resolves from the application.
@@ -30,6 +32,8 @@ pub struct WorkflowInfo {
     pub path: &'static str,
     /// The payload's type name.
     pub payload: fn() -> &'static str,
+    /// The payload's sensitive fields, which every step inherits.
+    pub sensitive: fn() -> &'static [&'static str],
     /// Its steps, in order.
     pub steps: fn() -> Vec<StepInfo>,
 }

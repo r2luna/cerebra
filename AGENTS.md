@@ -8,7 +8,8 @@ It's a port of the *model*, not a line-by-line translation.
 - `docs/adr/` records design decisions. Read `0001-design.md` before touching macros or the
   runtime: it records what Laravel Rust 0.1.4 does and doesn't allow.
   `0003-core-runtime.md` records the sync runtime's decisions (validation, cancel, events,
-  run context, `Inject<T>` parameters, coverage policy). `0002` is reserved for Sensitive.
+  run context, `Inject<T>` parameters, coverage policy). `0002-sensitive.md` records
+  sensitive data: the types, keys, redaction and the encrypted `Stored<T>` form.
 
 ## Layout
 
@@ -41,6 +42,17 @@ Coverage notes (ADR 0003):
 - llvm-cov counts the **best single instantiation** of a generic function, not the union of
   all of them. Keep branching logic in non-generic helpers (see `runner::validated`).
 - Code inside `inventory::submit!` statics isn't counted reliably. Don't put logic there.
+- A non-generic function is compiled once for the lib's unit tests and once for the
+  integration tests, and coverage takes the better copy, not their union. Cover all of a
+  function's branches from one side (see `runner::tests`).
+- `laravel::db::migrations!` may be expanded only once per test crate; wrap it in a helper
+  (`tests/sensitive.rs`, `storage_migrations`).
+- Check flakiness with plain `cargo test --workspace` in a loop too, not only nextest: nextest
+  runs each test in its own process, while `cargo test` runs a binary's tests on parallel
+  threads. Real-database tests use a fresh SQLite file named with an `AtomicU64` counter
+  and remove any leftover file (`tests/regressions.rs`, `on_a_real_database`). Tests that
+  install a `tracing` subscriber for a library span go in a test binary of their own
+  (`tests/tracing.rs`, ADR 0003 D9).
 - `tests/ui/*.stderr` (trybuild) depend on the compiler version. Regenerate them with
   `TRYBUILD=overwrite cargo test -p cerebra --test ui` and review the diff.
 
@@ -59,6 +71,13 @@ The Rust toolchain version comes from `mise.toml`. Tests use in-memory SQLite
   uses `tracing`. Tests use `#[laravel::test]`.
 - Macro output refers to `::laravel::…` and `::cerebra::…` by absolute path. Laravel's own
   macros expand to `::laravel::…`, so user crates must have `laravel-rust` as a dependency.
+- Sensitive data (ADR 0002): use `SensitiveString` / `Sensitive<T>`, never a plain `String`
+  for a secret. Anything Cerebra queues or stores durably (inputs **and** durable step
+  outputs) must be serialized as `cerebra::Stored<P>` (encrypted); plain serialization
+  redacts, and `snapshot()` is for diagnostics only. Errors handed to Laravel's queue or
+  workflow engine must be redacted (ADR 0002 D7). Never log `Payload::__secrets()`. Don't
+  reintroduce thread-wide serialization modes: sensitive values reveal themselves only
+  through the walker's one-shot token (ADR 0002 D4).
 - Laravel's `#[job]`, `#[workflow]`, `Queueable` and `Newtype` reject generic types. Generate
   a concrete wrapper per action or workflow and call generic runtime functions from it
   (ADR 0001, Q4 and Q5).

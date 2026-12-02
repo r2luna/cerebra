@@ -118,6 +118,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
                 name: ::core::stringify!(#ident),
                 path: #ident::NAME,
                 payload: ::core::any::type_name::<#payload>,
+                sensitive: <#payload as ::cerebra::Payload>::sensitive_keys,
                 conditional: #conditional,
                 services: &[#(::core::stringify!(#types)),*],
             }
