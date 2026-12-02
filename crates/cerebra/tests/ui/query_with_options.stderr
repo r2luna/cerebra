@@ -1,0 +1,5 @@
+error: `#[cerebra::query]` takes no options
+ --> tests/ui/query_with_options.rs:1:18
+  |
+1 | #[cerebra::query(cached = true)]
+  |                  ^^^^^^

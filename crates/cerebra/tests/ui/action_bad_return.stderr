@@ -1,0 +1,21 @@
+error[E0277]: an action can't return `i64`
+ --> tests/ui/action_bad_return.rs:5:14
+  |
+5 | pub async fn charge(_payload: &mut Order) -> i64 {
+  |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^---
+  |              |                               |
+  |              |                               required by a bound introduced by this call
+  |              the trait `IntoFlow` is not implemented for `i64`
+  |
+  = note: return `()`, `cerebra::Flow`, `laravel::Result<()>` or `laravel::Result<cerebra::Flow>`
+help: the following other types implement trait `IntoFlow`
+ --> src/flow.rs
+  |
+  | impl IntoFlow for Flow {
+  | ^^^^^^^^^^^^^^^^^^^^^^ `Flow`
+...
+  | impl IntoFlow for () {
+  | ^^^^^^^^^^^^^^^^^^^^ `()`
+...
+  | impl<T: IntoFlow, E: Into<laravel::Error>> IntoFlow for Result<T, E> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Result<T, E>`

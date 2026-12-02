@@ -57,7 +57,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov,cargo-nextest
-      - run: cargo llvm-cov nextest --workspace --lcov --output-path lcov.info --fail-under-lines 100
+      # The proc-macro entry points only run inside the compiler; their expansions are unit
+      # tested in the other cerebra-macros modules (ADR 0003).
+      - run: >-
+          cargo llvm-cov nextest --workspace --lcov --output-path lcov.info --fail-under-lines 100
+          --ignore-filename-regex 'cerebra-macros/src/lib\.rs'
       - uses: actions/upload-artifact@v4
         with:
           name: lcov

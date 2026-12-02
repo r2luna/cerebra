@@ -1,0 +1,29 @@
+error[E0277]: an action can't take `laravel::config::Section<Billing>` as a parameter
+ --> tests/ui/action_section_parameter.rs:9:53
+  |
+9 | pub async fn charge(_payload: &mut Order, _billing: Section<Billing>) {}
+  |                                                     ^^^^^^^^^^^^^^^^ not a resolvable parameter
+  |
+  = help: the trait `cerebra::Resolve` is not implemented for `laravel::config::Section<Billing>`
+  = note: an action takes its payload first, then `Inject<T>` services
+  = note: read a config section inside the action with `laravel::config().section::<T>()`
+help: the trait `cerebra::Resolve` is implemented for `Inject<T>`
+ --> src/resolve.rs
+  |
+  | impl<T: ?Sized + Send + Sync + 'static> Resolve for Inject<T> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: an action can't take `laravel::config::Section<Billing>` as a parameter
+ --> tests/ui/action_section_parameter.rs:9:53
+  |
+9 | pub async fn charge(_payload: &mut Order, _billing: Section<Billing>) {}
+  |                                                     ^^^^^^^ not a resolvable parameter
+  |
+  = help: the trait `cerebra::Resolve` is not implemented for `laravel::config::Section<Billing>`
+  = note: an action takes its payload first, then `Inject<T>` services
+  = note: read a config section inside the action with `laravel::config().section::<T>()`
+help: the trait `cerebra::Resolve` is implemented for `Inject<T>`
+ --> src/resolve.rs
+  |
+  | impl<T: ?Sized + Send + Sync + 'static> Resolve for Inject<T> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

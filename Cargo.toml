@@ -14,13 +14,21 @@ publish = false
 # Laravel Rust is 0.x beta: pin the exact version (PLAN.md §1, ADR 0001).
 laravel-rust = { version = "=0.1.4", default-features = false }
 cerebra-macros = { path = "crates/cerebra-macros", version = "=0.0.0" }
+inventory = "0.3"
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "2", features = ["full", "extra-traits"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+tokio = { version = "1", default-features = false, features = ["rt"] }
+trybuild = "1"
+uuid = { version = "1", features = ["v7", "serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
-missing_docs = "warn"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

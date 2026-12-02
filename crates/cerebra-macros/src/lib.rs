@@ -1,6 +1,51 @@
 //! Procedural macros for [Cerebra](https://docs.rs/cerebra).
 //!
 //! Don't depend on this crate directly: use `cerebra`, which re-exports these macros as
-//! `#[cerebra::action]`, `#[cerebra::workflow]` and `#[cerebra::query]`.
+//! `#[cerebra::action]`, `#[cerebra::workflow]`, `#[cerebra::query]` and
+//! `#[derive(cerebra::Payload)]`.
 //!
-//! Empty until Phase 1. See `docs/adr/0001-design.md` for what the macros will generate.
+//! This file only holds the `proc_macro` entry points, which can't run outside the compiler;
+//! the expansions live in the other modules, where unit tests cover them.
+
+#![warn(missing_docs)]
+
+use proc_macro::TokenStream;
+
+mod action;
+mod options;
+mod payload;
+mod query;
+mod workflow;
+
+/// Turn an `async fn(payload: &mut P, ..)` into a Cerebra action.
+///
+/// Generates a companion module with the same name holding `NAME`, `step()` and `run()`, and
+/// registers the action for `cerebra:show`. Options: `run_if = predicate`.
+#[proc_macro_attribute]
+pub fn action(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    finish(action::expand(attribute.into(), item.into()))
+}
+
+/// Name a workflow struct and generate its `run` and `step` functions.
+///
+/// Options: `name = "stable.name"`.
+#[proc_macro_attribute]
+pub fn workflow(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    finish(workflow::expand(attribute.into(), item.into()))
+}
+
+/// Register a query function for `cerebra:show`. The function itself is unchanged.
+#[proc_macro_attribute]
+pub fn query(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    finish(query::expand(attribute.into(), item.into()))
+}
+
+/// Implement `cerebra::Payload` by running the payload's `laravel::validation::Validate` rules.
+#[proc_macro_derive(Payload)]
+pub fn payload(item: TokenStream) -> TokenStream {
+    finish(payload::expand(item.into()))
+}
+
+fn finish(expanded: syn::Result<proc_macro2::TokenStream>) -> TokenStream {
+    expanded.unwrap_or_else(syn::Error::into_compile_error).into()
+}

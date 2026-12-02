@@ -1,0 +1,5 @@
+error: an action is an `async fn`
+ --> tests/ui/action_not_async.rs:6:5
+  |
+6 | pub fn charge(_payload: &mut Order) {}
+  |     ^^

@@ -1,0 +1,100 @@
+//! The compile-time registry behind `cerebra:show` and `cerebra:run`.
+//!
+//! `#[cerebra::action]`, `#[cerebra::workflow]` and `#[cerebra::query]` submit an entry for
+//! each item with [`inventory`], the mechanism Laravel's own discovery uses (ADR 0001, Q1).
+//! Entries are built by the macros; their fields are public so tools can read them.
+
+use crate::{StepKind, Workflow};
+
+/// A `#[cerebra::action]` function.
+#[derive(Debug)]
+pub struct ActionInfo {
+    /// The function's name.
+    pub name: &'static str,
+    /// Its full path, which is also its step name.
+    pub path: &'static str,
+    /// The payload's type name.
+    pub payload: fn() -> &'static str,
+    /// Whether the action declares `run_if`.
+    pub conditional: bool,
+    /// The types of the parameters it resolves from the application.
+    pub services: &'static [&'static str],
+}
+
+/// A `#[cerebra::workflow]` struct.
+#[derive(Debug)]
+pub struct WorkflowInfo {
+    /// The struct's name.
+    pub name: &'static str,
+    /// Its stable name: the module path, or `name = ".."`.
+    pub path: &'static str,
+    /// The payload's type name.
+    pub payload: fn() -> &'static str,
+    /// Its steps, in order.
+    pub steps: fn() -> Vec<StepInfo>,
+}
+
+/// A `#[cerebra::query]` function.
+#[derive(Debug)]
+pub struct QueryInfo {
+    /// The function's name.
+    pub name: &'static str,
+    /// Its full path.
+    pub path: &'static str,
+    /// Its parameters, as `(name, type)`.
+    pub arguments: &'static [(&'static str, &'static str)],
+    /// Its return type.
+    pub output: &'static str,
+}
+
+/// One step of a registered workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepInfo {
+    /// The step's name.
+    pub name: &'static str,
+    /// Action or nested workflow.
+    pub kind: StepKind,
+    /// Whether the step has a `run_if`.
+    pub conditional: bool,
+}
+
+inventory::collect!(ActionInfo);
+inventory::collect!(WorkflowInfo);
+inventory::collect!(QueryInfo);
+
+/// Every registered action, sorted by path.
+#[must_use]
+pub fn actions() -> Vec<&'static ActionInfo> {
+    sorted(inventory::iter::<ActionInfo>.into_iter().collect(), |info| info.path)
+}
+
+/// Every registered workflow, sorted by path.
+#[must_use]
+pub fn workflows() -> Vec<&'static WorkflowInfo> {
+    sorted(inventory::iter::<WorkflowInfo>.into_iter().collect(), |info| info.path)
+}
+
+/// Every registered query, sorted by path.
+#[must_use]
+pub fn queries() -> Vec<&'static QueryInfo> {
+    sorted(inventory::iter::<QueryInfo>.into_iter().collect(), |info| info.path)
+}
+
+fn sorted<T>(mut items: Vec<&'static T>, key: fn(&T) -> &'static str) -> Vec<&'static T> {
+    items.sort_by_key(|item| key(item));
+    items
+}
+
+/// The steps of `W`, described for the registry.
+#[doc(hidden)]
+#[must_use]
+pub fn __steps<W: Workflow>() -> Vec<StepInfo> {
+    W::steps()
+        .iter()
+        .map(|step| StepInfo {
+            name: step.name(),
+            kind: step.kind(),
+            conditional: step.is_conditional(),
+        })
+        .collect()
+}

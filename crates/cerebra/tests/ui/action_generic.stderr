@@ -1,0 +1,5 @@
+error: an action can't be generic: it takes a concrete payload type (ADR 0001)
+ --> tests/ui/action_generic.rs:2:20
+  |
+2 | pub async fn charge<P: cerebra::Payload>(_payload: &mut P) {}
+  |                    ^^^^^^^^^^^^^^^^^^^^^

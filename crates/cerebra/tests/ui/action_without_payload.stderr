@@ -1,0 +1,5 @@
+error: an action takes its payload first, as `payload: &mut Payload` or `payload: &Payload`
+ --> tests/ui/action_without_payload.rs:2:29
+  |
+2 | pub async fn charge(amount: i64) {
+  |                             ^^^

@@ -1,0 +1,5 @@
+error: unknown `#[cerebra::action]` option: expected `run_if`
+ --> tests/ui/action_unknown_option.rs:4:19
+  |
+4 | #[cerebra::action(queued = true)]
+  |                   ^^^^^^

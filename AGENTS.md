@@ -7,6 +7,8 @@ It's a port of the *model*, not a line-by-line translation.
 - `PLAN.md` is the source of truth for scope and phases.
 - `docs/adr/` records design decisions. Read `0001-design.md` before touching macros or the
   runtime: it records what Laravel Rust 0.1.4 does and doesn't allow.
+  `0003-core-runtime.md` records the sync runtime's decisions (validation, cancel, events,
+  run context, `Inject<T>` parameters, coverage policy). `0002` is reserved for Sensitive.
 
 ## Layout
 
@@ -28,9 +30,19 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace --all-targets   # or: cargo test --workspace
 cargo test --workspace --doc
-cargo llvm-cov nextest --workspace --fail-under-lines 100
+cargo llvm-cov nextest --workspace --fail-under-lines 100 --ignore-filename-regex 'cerebra-macros/src/lib\.rs'
 typos
 ```
+
+Coverage notes (ADR 0003):
+
+- `cerebra-macros/src/lib.rs` holds only the `proc_macro` entry points, which can't run
+  outside the compiler. Put expansion logic in the other modules and unit-test it there.
+- llvm-cov counts the **best single instantiation** of a generic function, not the union of
+  all of them. Keep branching logic in non-generic helpers (see `runner::validated`).
+- Code inside `inventory::submit!` statics isn't counted reliably. Don't put logic there.
+- `tests/ui/*.stderr` (trybuild) depend on the compiler version. Regenerate them with
+  `TRYBUILD=overwrite cargo test -p cerebra --test ui` and review the diff.
 
 The Rust toolchain version comes from `mise.toml`. Tests use in-memory SQLite
 (`DATABASE_URL=sqlite::memory:`), so no database server is needed.

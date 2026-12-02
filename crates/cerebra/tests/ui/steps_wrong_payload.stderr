@@ -1,0 +1,9 @@
+error[E0308]: mismatched types
+  --> tests/ui/steps_wrong_payload.rs:19:9
+   |
+19 |         steps![send_invoice]
+   |         ^^^^^^^^^^^^^^^^^^^^ expected `Step<Order>`, found `Step<Invoice>`
+   |
+   = note: expected struct `Step<Order>`
+              found struct `Step<Invoice>`
+   = note: this error originates in the macro `steps` (in Nightly builds, run with -Z macro-backtrace for more info)

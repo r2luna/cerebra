@@ -1,12 +1,110 @@
 //! Cerebra: workflows, actions and queries for [Laravel Rust](https://laravel.com/rust/).
 //!
-//! A port of the PHP package Brain. Phase 0 only sets up the crate. The design is in
-//! `docs/adr/0001-design.md` and the roadmap in `PLAN.md`.
+//! A port of the PHP package Brain. A **workflow** runs **actions** in order on one typed
+//! payload, inside a database transaction; a **query** reads data. Design notes are in
+//! `docs/adr/`, the roadmap in `PLAN.md`.
+//!
+//! ```no_run
+//! use cerebra::prelude::*;
+//! use laravel::container::Inject;
+//! use laravel::validation::Validate;
+//!
+//! # pub struct Users;
+//! # impl Users {
+//! #     pub async fn create(&self, _email: &str) -> laravel::Result<i64> { Ok(1) }
+//! # }
+//! #[derive(Debug, Clone, Validate, cerebra::Payload)]
+//! pub struct RegisterUser {
+//!     #[validate(required, email)]
+//!     pub email: String,
+//!     pub user_id: Option<i64>,
+//! }
+//!
+//! #[cerebra::action]
+//! pub async fn create_user(payload: &mut RegisterUser, users: Inject<Users>) -> laravel::Result<Flow> {
+//!     payload.user_id = Some(users.create(&payload.email).await?);
+//!     Ok(Flow::Continue)
+//! }
+//!
+//! #[cerebra::workflow]
+//! pub struct RegisterUserWorkflow;
+//!
+//! impl Workflow for RegisterUserWorkflow {
+//!     type Payload = RegisterUser;
+//!
+//!     fn steps() -> Steps<RegisterUser> {
+//!         steps![create_user]
+//!     }
+//! }
+//!
+//! # async fn example() -> laravel::Result<()> {
+//! let payload = RegisterUser { email: "taylor@laravel.com".into(), user_id: None };
+//! let payload = RegisterUserWorkflow::run(payload).await?;
+//! # Ok(())
+//! # }
+//! # fn main() {}
+//! ```
 
-// Phase 1 adds `pub use cerebra_macros::{action, query, workflow};`. The dependency is
-// already wired so the workspace layout is final.
-use cerebra_macros as _;
+#![warn(missing_docs)]
 
+mod error;
+pub mod events;
+mod flow;
+mod payload;
 mod provider;
+pub mod registry;
+mod resolve;
+mod run;
+mod runner;
+mod step;
+mod workflow;
 
+pub use cerebra_macros::{Payload, action, query, workflow};
+pub use error::Error;
+pub use flow::{Flow, IntoFlow};
+pub use payload::Payload;
 pub use provider::CerebraServiceProvider;
+pub use resolve::Resolve;
+pub use run::{CurrentRun, current_run};
+pub use step::{BoxFuture, Call, Step, StepKind, Steps};
+pub use workflow::Workflow;
+
+/// The types most Cerebra code needs. Attributes stay path-qualified
+/// (`#[cerebra::action]`), so nothing here clashes with `laravel::prelude`.
+pub mod prelude {
+    pub use crate::{Flow, Payload, Step, Steps, Workflow, steps};
+}
+
+/// Used by the macros' output. Not part of the public API.
+#[doc(hidden)]
+pub mod __private {
+    pub use inventory;
+
+    pub use crate::IntoFlow;
+    pub use crate::Resolve;
+    pub use crate::registry::__steps as steps;
+    pub use crate::workflow::Named;
+
+    /// `W` as a step of another workflow.
+    pub fn nested<W: crate::Workflow>(payload: &mut W::Payload) -> crate::BoxFuture<'_, laravel::Result<crate::Flow>> {
+        crate::runner::nested::<W>(payload)
+    }
+
+    /// Run `W` now. See `Workflow`.
+    ///
+    /// # Errors
+    ///
+    /// See the generated `run` function.
+    pub async fn run_workflow<W: crate::Workflow>(payload: W::Payload) -> laravel::Result<W::Payload> {
+        crate::runner::run_workflow::<W>(payload).await
+    }
+
+    /// Run one action on its own.
+    ///
+    /// # Errors
+    ///
+    /// See the generated `run` function.
+    pub async fn run_action<P: crate::Payload>(step: crate::Step<P>, payload: &mut P) -> laravel::Result<crate::Flow> {
+        crate::runner::run_action(step, payload).await
+    }
+}

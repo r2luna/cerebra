@@ -1,0 +1,17 @@
+error[E0277]: `Checkout` is missing `#[cerebra::workflow]`
+ --> tests/ui/workflow_missing_attribute.rs:8:19
+  |
+8 | impl Workflow for Checkout {
+  |                   ^^^^^^^^ add `#[cerebra::workflow]` to this struct
+  |
+help: the trait `cerebra::__private::Named` is not implemented for `Checkout`
+ --> tests/ui/workflow_missing_attribute.rs:6:1
+  |
+6 | pub struct Checkout;
+  | ^^^^^^^^^^^^^^^^^^^
+  = note: the attribute names the workflow and generates its `run` and `step` functions
+note: required by a bound in `cerebra::Workflow`
+ --> src/workflow.rs
+  |
+  | pub trait Workflow: Named + 'static {
+  |                     ^^^^^ required by this bound in `Workflow`
