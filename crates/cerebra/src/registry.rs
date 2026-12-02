@@ -63,6 +63,8 @@ pub struct WorkflowInfo {
 pub struct QueuedInfo {
     /// The job's name, which the queue stores and the worker finds it by.
     pub job: &'static str,
+    /// The action's connection, or `None` for the default connection.
+    pub connection: Option<&'static str>,
     /// The action's own queue; without one, the workflow's queue is used.
     pub queue: Option<&'static str>,
 }

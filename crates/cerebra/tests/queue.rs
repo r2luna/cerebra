@@ -36,6 +36,9 @@ pub struct Order {
     pub token: SensitiveString,
     #[serde(default)]
     pub priority: bool,
+    /// Tells dispatches with the same debounce ID apart.
+    #[serde(default)]
+    pub revision: u32,
 }
 
 fn order() -> Order {
@@ -43,6 +46,7 @@ fn order() -> Order {
         email: "john@example.com".into(),
         token: SECRET.into(),
         priority: false,
+        revision: 0,
     }
 }
 
@@ -656,7 +660,9 @@ fn queued_actions_and_workflows_are_registered() {
     let find = |path: &str| actions.iter().find(|info| info.path == path).expect("registered");
     let receipt = find(send_receipt::NAME).queued.expect("queued");
     assert_eq!(receipt.queue, Some("mail"));
-    assert_eq!(receipt.job, "queue::SendReceiptJob");
+    assert_eq!(receipt.connection, None);
+    assert_eq!(receipt.job, "queue::send_receipt::Job");
+    assert_eq!(find(archive::NAME).queued.expect("queued").connection, Some("database"));
     assert_eq!(
         find(fail_loudly::NAME).queued.expect("queued").job,
         "cerebra.tests.fail_loudly"
@@ -938,5 +944,407 @@ async fn a_failed_attempt_waits_for_its_backoff(app: Application) -> laravel::Re
     events.assert_dispatched_where::<ActionError>(|event| {
         event.action == backs_off::NAME && event.message == "busy for [redacted]"
     });
+    Ok(())
+}
+
+// ------------------------------------------------------------------ v2: job options, overrides, debouncing (ADR 0008)
+
+/// The rest of Laravel's job options: `connection` (applied at each dispatch), `retry_for` and
+/// `max_errors` (passed to `#[job]`).
+#[cerebra::action(queued, connection = "database", retry_for = 1.hours(), max_errors = 2)]
+pub async fn archive(order: &Order) -> laravel::Result<()> {
+    deliver("archive", order).await
+}
+
+#[cerebra::workflow]
+pub struct Archive;
+
+impl Workflow for Archive {
+    type Payload = Order;
+
+    fn steps() -> Steps<Order> {
+        steps![archive]
+    }
+}
+
+fn email_of(order: &Order) -> String {
+    order.email.clone()
+}
+
+/// Debounced per email: of the dispatches for one email within 10 seconds, only the latest runs.
+#[cerebra::action(queued, debounce_for = 10.seconds(), max_wait = 1.minutes(), debounce_id = email_of)]
+pub async fn reindex(order: &Order) -> laravel::Result<()> {
+    deliver(&format!("reindex {} r{}", order.email, order.revision), order).await
+}
+
+/// Debounced with a fixed delay, which replaces the 10-second wait (ADR 0008 D1).
+#[cerebra::action(queued, debounce_for = 10.seconds(), delay = 3.seconds(), debounce_id = email_of)]
+pub async fn reindex_soon(order: &Order) -> laravel::Result<()> {
+    deliver(&format!("soon r{}", order.revision), order).await
+}
+
+/// Debounced with Laravel's default ID: every dispatch shares one.
+#[cerebra::action(queued, debounce_for = 10.seconds())]
+pub async fn reindex_all(order: &Order) -> laravel::Result<()> {
+    deliver(&format!("all r{}", order.revision), order).await
+}
+
+/// A debounce ID built from a secret, exposed: Cerebra stores only its keyed digest.
+#[cerebra::action(queued, debounce_for = 10.seconds(), debounce_id = |order: &Order| order.token.expose().to_owned())]
+pub async fn reindex_by_token(_order: &Order) {}
+
+/// The review's case: a reversibly encoded secret, which substring redaction couldn't catch.
+#[cerebra::action(queued, debounce_for = 10.seconds(), debounce_id = |order: &Order| order.token.expose().chars().rev().collect::<String>())]
+pub async fn reindex_by_reversed_token(_order: &Order) {}
+
+/// A debounce ID that shows the secret masked: every payload would share `[redacted]`.
+#[cerebra::action(queued, debounce_for = 10.seconds(), debounce_id = |order: &Order| order.token.clone())]
+pub async fn reindex_by_masked_token(_order: &Order) {}
+
+/// An absolute delay on a queue-only action (ADR 0004 D3, Brain's `runIn()` with a date).
+#[cerebra::action(queued, delay = in_an_hour())]
+pub async fn notify_later(order: &Order) -> laravel::Result<()> {
+    deliver("later", order).await
+}
+
+fn in_an_hour() -> laravel::time::Timestamp {
+    laravel::now().timestamp() + std::time::Duration::from_secs(3600)
+}
+
+/// User types named like the jobs Cerebra generated before v2 (`<PascalName>Job`): the jobs now
+/// live in the actions' companion modules, so these compile next to `notify` and
+/// `send_receipt` (ADR 0008 D2).
+pub struct NotifyJob;
+pub struct SendReceiptJob {
+    pub id: i64,
+}
+
+/// ADR 0008 D2: `<action>::Job` is the job, and a user type with the old generated name lives
+/// next to it.
+#[laravel::test(app = app)]
+async fn a_user_type_can_take_the_old_job_name(_app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _ = (NotifyJob, SendReceiptJob { id: 1 }.id);
+    notify::dispatch(order()).await?;
+    queue.assert_pushed_times::<notify::Job>(1);
+    assert_eq!(<notify::Job as queue::Job>::NAME, "queue::notify::Job");
+    Ok(())
+}
+
+/// `retry_for` and `max_errors` reach Laravel's job options.
+#[laravel::test]
+fn retry_for_and_max_errors_are_job_options() {
+    let options = <archive::Job as queue::Job>::options();
+    assert_eq!(options.max_errors, Some(2));
+    assert_eq!(options.retry_for, Some(1.hours().into()));
+    assert_eq!(options.debounce_for, None);
+    let plain = <notify::Job as queue::Job>::options();
+    assert_eq!((plain.max_errors, plain.retry_for), (None, None));
+}
+
+/// `connection` applies to every dispatch: standalone and from a workflow; `ActionQueued` says
+/// where the job went.
+#[laravel::test(app = app)]
+async fn the_action_connection_applies_to_every_dispatch(_app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let events = event::fake();
+    archive::dispatch(order()).await?;
+    Archive::run(order()).await?;
+    notify::dispatch(order()).await?;
+    queue.assert_pushed_times::<archive::Job>(2);
+    queue.assert_pushed_where::<archive::Job>(|job| job.connection() == "database");
+    queue.assert_not_pushed_where::<archive::Job>(|job| job.connection() != "database");
+    queue.assert_pushed_where::<notify::Job>(|job| job.connection() == "sync");
+    let queued = events.dispatched::<ActionQueued>();
+    assert_eq!(queued.len(), 3);
+    assert_eq!(queued[0].connection.as_deref(), Some("database"));
+    assert_eq!(queued[1].connection.as_deref(), Some("database"));
+    assert_eq!(queued[2].connection, None);
+    Ok(())
+}
+
+/// `dispatch_with` overrides the connection, the queue and the delay of one dispatch, and
+/// `ActionQueued` reports the overrides.
+#[laravel::test(app = app)]
+async fn dispatch_with_overrides_one_dispatch(_app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let events = event::fake();
+    send_receipt::dispatch_with(order(), |options| {
+        assert_eq!(options.queue(), Some("mail"), "the action's own queue first");
+        assert_eq!(options.delay_until(), Some(10.minutes().into()));
+        options.on_connection("database").on_queue("urgent").delay(1.minutes())
+    })
+    .await?
+    .expect("queued");
+    send_receipt::dispatch(order()).await?.expect("queued");
+    queue.assert_pushed_times::<send_receipt::Job>(2);
+    queue.assert_pushed_where::<send_receipt::Job>(|job| {
+        job.connection() == "database" && job.queue() == "urgent" && job.delay() == 1.minutes()
+    });
+    queue.assert_pushed_where::<send_receipt::Job>(|job| {
+        job.connection() == "sync" && job.queue() == "mail" && job.delay() == 10.minutes()
+    });
+    let queued = events.dispatched::<ActionQueued>();
+    assert_eq!(
+        (queued[0].connection.as_deref(), queued[0].queue.as_deref()),
+        (Some("database"), Some("urgent"))
+    );
+    assert_eq!(
+        (queued[1].connection.as_deref(), queued[1].queue.as_deref()),
+        (None, Some("mail"))
+    );
+    Ok(())
+}
+
+/// The overrides run after validation and `run_if`: an invalid or skipped payload never reaches
+/// them, and nothing is queued.
+#[laravel::test(app = app)]
+async fn dispatch_with_keeps_validation_and_run_if(_app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let invalid = Order {
+        email: "nope".into(),
+        ..order()
+    };
+    let error = notify::dispatch_with(invalid, |_| panic!("not reached"))
+        .await
+        .expect_err("invalid");
+    assert_eq!(error.status().as_u16(), 422);
+    assert_eq!(
+        notify_priority::dispatch_with(order(), |_| panic!("not reached")).await?,
+        None
+    );
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+/// A dispatch override can't leak a secret: the job still carries `Stored<P>`, and a failing
+/// override connection is the queue's error, with no payload in it.
+#[laravel::test(app = app)]
+async fn dispatch_with_keeps_the_payload_encrypted(_app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    notify::dispatch_with(order(), |options| options.on_queue("urgent")).await?;
+    let pushed = queue.pushed::<notify::Job>();
+    let serialized = serde_json::to_string(&pushed[0].job().payload)?;
+    assert!(!serialized.contains(SECRET), "{serialized}");
+    assert!(serialized.contains("$cerebra_sensitive"), "{serialized}");
+
+    let error = notify::dispatch_with(order(), |options| options.on_connection("nowhere"))
+        .await
+        .expect_err("unknown connection");
+    assert!(!format!("{error:#}").contains(SECRET), "{error:#}");
+    Ok(())
+}
+
+/// The real queue, but outside the `testing` environment, where Laravel sends every job to the
+/// default connection: a `sync` override then really runs inline.
+fn real_routes() -> Application {
+    database::on_a_file(
+        base()
+            .with_env("QUEUE_CONNECTION", "database")
+            .with_env("APP_ENV", "local"),
+        "queue-routes",
+    )
+    .create()
+}
+
+/// A job's debounce ID, as Laravel reads it.
+fn debounce_id_of<J: queue::Job>(job: &J) -> String {
+    queue::Job::debounce_id(job)
+}
+
+/// `debounce_for`, `max_wait` and the payload's `debounce_id` reach Laravel: the job's options,
+/// and an ID that is a keyed digest, the same for one email and distinct for another.
+#[laravel::test(app = real)]
+async fn a_debounced_action_takes_its_id_from_the_payload(_app: Application) -> laravel::Result<()> {
+    let options = <reindex::Job as queue::Job>::options();
+    assert_eq!(options.debounce_for, Some(10.seconds().into()));
+    assert_eq!(options.max_wait, Some(1.minutes().into()));
+
+    let queue = queue::fake();
+    reindex::dispatch(order()).await?;
+    reindex::dispatch(order()).await?;
+    reindex::dispatch(Order {
+        email: "jane@example.com".into(),
+        ..order()
+    })
+    .await?;
+    let pushed = queue.pushed::<reindex::Job>();
+    let ids: Vec<String> = pushed.iter().map(|job| debounce_id_of(job.job())).collect();
+    assert_eq!(ids[0], ids[1], "one email, one ID");
+    assert_ne!(ids[0], ids[2], "distinct emails stay distinct");
+    assert_eq!(ids[0].len(), 64);
+    assert!(!ids[0].contains("john"), "{}", ids[0]);
+    assert_eq!(pushed[0].delay(), 10.seconds(), "held for `debounce_for`");
+    Ok(())
+}
+
+/// A debounce ID built from a secret, even encoded, is stored only as its keyed digest: the
+/// job's ID and its stored data never hold or encode the secret, and two secrets stay distinct.
+#[laravel::test(app = real)]
+async fn a_debounce_id_never_holds_a_secret(_app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    reindex_by_token::dispatch(order()).await?;
+    reindex_by_token::dispatch(Order {
+        token: "another-synthetic-token".into(),
+        ..order()
+    })
+    .await?;
+    reindex_by_reversed_token::dispatch(order()).await?;
+    let reversed: String = SECRET.chars().rev().collect();
+    let by_token = queue.pushed::<reindex_by_token::Job>();
+    let by_reversed = queue.pushed::<reindex_by_reversed_token::Job>();
+    let ids = [
+        debounce_id_of(by_token[0].job()),
+        debounce_id_of(by_token[1].job()),
+        debounce_id_of(by_reversed[0].job()),
+    ];
+    assert_ne!(ids[0], ids[1], "two secrets, two IDs");
+    for (id, job) in ids.iter().zip([
+        serde_json::to_string(&by_token[0].job().debounce)?,
+        serde_json::to_string(&by_reversed[0].job().debounce)?,
+        serde_json::to_string(&by_reversed[0].job().debounce)?,
+    ]) {
+        for leak in [SECRET, reversed.as_str()] {
+            assert!(!id.contains(leak) && !job.contains(leak), "{id}");
+        }
+    }
+    Ok(())
+}
+
+/// A debounce ID that shows the secret masked (`[redacted]`) would merge every payload's
+/// dispatches: it is refused, before `ActionQueued` and before anything is queued.
+#[laravel::test(app = real)]
+async fn a_masked_debounce_id_is_refused(_app: Application) {
+    let queue = queue::fake();
+    let events = event::fake();
+    let error = reindex_by_masked_token::dispatch(order()).await.expect_err("masked");
+    assert!(
+        format!("{error:#}").contains("shows a sensitive value masked"),
+        "{error:#}"
+    );
+    queue.assert_nothing_pushed();
+    events.assert_not_dispatched::<ActionQueued>();
+}
+
+/// End to end on a real worker: of three dispatches for one email, only the latest revision
+/// runs; a different email is debounced on its own.
+#[laravel::test(app = real)]
+async fn a_worker_runs_only_the_latest_debounced_dispatch(app: Application) -> laravel::Result<()> {
+    migrate(&app).await;
+    for revision in 1..=3 {
+        reindex::dispatch(Order { revision, ..order() }).await?;
+    }
+    reindex::dispatch(Order {
+        email: "jane@example.com".into(),
+        revision: 9,
+        ..order()
+    })
+    .await?;
+    assert_eq!(count("jobs").await?, 4);
+    app.travel(11.seconds());
+    app.command("queue:work --stop-when-empty").await.assert_successful();
+    assert_eq!(
+        deliveries().await?,
+        ["reindex john@example.com r3", "reindex jane@example.com r9"]
+    );
+    assert_eq!(count("jobs").await?, 0);
+    Ok(())
+}
+
+/// Laravel's default debounce ID (no `debounce_id`) is shared by every dispatch, as in Laravel.
+#[laravel::test(app = real)]
+async fn the_default_debounce_id_is_shared(app: Application) -> laravel::Result<()> {
+    migrate(&app).await;
+    for revision in 1..=2 {
+        reindex_all::dispatch(Order { revision, ..order() }).await?;
+    }
+    app.travel(11.seconds());
+    app.command("queue:work --stop-when-empty").await.assert_successful();
+    assert_eq!(deliveries().await?, ["all r2"]);
+    Ok(())
+}
+
+/// Review minor: `delay` with `debounce_for` is allowed. The delay replaces the wait (3 seconds,
+/// not 10), and only the latest dispatch runs.
+#[laravel::test(app = real)]
+async fn a_delay_replaces_the_debounce_wait(app: Application) -> laravel::Result<()> {
+    migrate(&app).await;
+    for revision in 1..=3 {
+        reindex_soon::dispatch(Order { revision, ..order() }).await?;
+    }
+    app.travel(4.seconds());
+    app.command("queue:work --stop-when-empty").await.assert_successful();
+    assert_eq!(deliveries().await?, ["soon r3"]);
+    assert_eq!(count("jobs").await?, 0);
+    Ok(())
+}
+
+/// Review major: a dispatch routed to a `sync` connection runs inline and doesn't debounce, so it
+/// must not claim the ID of a job waiting on the database queue, which the worker would then
+/// discard. Both run.
+#[laravel::test(app = real_routes)]
+async fn an_inline_dispatch_leaves_waiting_jobs_alone(app: Application) -> laravel::Result<()> {
+    migrate(&app).await;
+    reindex::dispatch(Order { revision: 1, ..order() }).await?;
+    reindex::dispatch_with(Order { revision: 2, ..order() }, |options| {
+        options.on_connection("sync")
+    })
+    .await?;
+    assert_eq!(deliveries().await?, ["reindex john@example.com r2"], "ran inline");
+    app.travel(11.seconds());
+    app.command("queue:work --stop-when-empty").await.assert_successful();
+    assert_eq!(
+        deliveries().await?,
+        ["reindex john@example.com r2", "reindex john@example.com r1"]
+    );
+    Ok(())
+}
+
+/// Review blocker: a connection or queue holding a payload secret is refused before
+/// `ActionQueued`, its log line or Laravel's error could quote it; the error doesn't quote it.
+#[laravel::test(app = app)]
+async fn a_route_holding_a_secret_is_refused(_app: Application) {
+    let queue = queue::fake();
+    let events = event::fake();
+    for error in [
+        notify::dispatch_with(order(), |options| options.on_connection(SECRET))
+            .await
+            .expect_err("secret connection"),
+        notify::dispatch_with(order(), |options| options.on_queue(format!("queue-{SECRET}")))
+            .await
+            .expect_err("secret queue"),
+    ] {
+        let text = format!("{error:#} {error:?}");
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(text.contains("was refused"), "{text}");
+    }
+    queue.assert_nothing_pushed();
+    events.assert_not_dispatched::<ActionQueued>();
+}
+
+/// Review minor: an absolute delay on a queue-only action.
+#[laravel::test(app = app)]
+async fn an_absolute_delay_is_a_time(_app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    notify_later::dispatch(order()).await?;
+    let pushed = queue.pushed::<notify_later::Job>();
+    let delay = std::time::Duration::from(pushed[0].delay());
+    assert!(
+        (std::time::Duration::from_secs(3500)..=std::time::Duration::from_secs(3600)).contains(&delay),
+        "{delay:?}"
+    );
+    Ok(())
+}
+
+/// An inline dispatch gets a debounce ID of its own, never the waiting jobs' one.
+#[laravel::test(app = app)]
+async fn an_inline_dispatch_gets_its_own_debounce_id(_app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    reindex::dispatch(order()).await?;
+    reindex::dispatch(order()).await?;
+    let pushed = queue.pushed::<reindex::Job>();
+    let ids: Vec<String> = pushed.iter().map(|job| debounce_id_of(job.job())).collect();
+    assert!(ids.iter().all(|id| id.starts_with("inline:")), "{ids:?}");
+    assert_ne!(ids[0], ids[1]);
     Ok(())
 }

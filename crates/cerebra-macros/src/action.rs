@@ -7,13 +7,36 @@ use syn::{FnArg, Ident, ItemFn, Pat, ReturnType, Type, Visibility};
 
 use crate::options;
 
-/// Options of `#[cerebra::action]`. `queue`, `delay` and `name` are for queued actions (ADR
-/// 0004); `tries`, `backoff` and `timeout` apply to a queued action's job and to the action's
+/// Options of `#[cerebra::action]`. `QUEUED_ONLY` are for queued actions (ADR 0004, ADR 0008
+/// D1); `tries`, `backoff` and `timeout` apply to a queued action's job and to the action's
 /// step in a durable workflow (ADR 0005 D6).
 const OPTIONS: &[&str] = &[
-    "run_if", "queued!", "queue", "delay", "tries", "backoff", "timeout", "name",
+    "run_if",
+    "queued!",
+    "queue",
+    "connection",
+    "delay",
+    "tries",
+    "backoff",
+    "timeout",
+    "retry_for",
+    "max_errors",
+    "debounce_for",
+    "debounce_id",
+    "max_wait",
+    "name",
 ];
-const QUEUED_ONLY: &[&str] = &["queue", "delay", "name"];
+const QUEUED_ONLY: &[&str] = &[
+    "queue",
+    "connection",
+    "delay",
+    "retry_for",
+    "max_errors",
+    "debounce_for",
+    "debounce_id",
+    "max_wait",
+    "name",
+];
 
 pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let options = options::parse(attribute, OPTIONS, "action")?;
@@ -51,7 +74,7 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
 
     let queue = options::option_tokens(options.value("queue").map(options::string).transpose()?.as_ref());
     let queuing = if queued {
-        Some(Queuing::new(&options, ident)?)
+        Some(Queuing::new(&options, ident, payload)?)
     } else {
         None
     };
@@ -64,8 +87,8 @@ pub(crate) fn expand(attribute: TokenStream, item: TokenStream) -> syn::Result<T
     let queued_items = queuing
         .as_ref()
         .map(|queuing| queuing.items(vis, payload, ident, &names, &resolve, &queue, &step));
-    let queued_exports = queuing.as_ref().map(|queuing| queuing.exports(&module_vis));
-    let queued_info = options::option_tokens(queuing.as_ref().map(|queuing| queuing.info(&queue)).as_ref());
+    let queued_exports = queuing.as_ref().map(|queuing| queuing.exports(&module_vis, ident));
+    let queued_info = options::option_tokens(queuing.as_ref().map(|queuing| queuing.info(ident, &queue)).as_ref());
     let runner = format_ident!("__cerebra_runner_{ident}");
     let runner_item = runner_item(&runner, payload, &inline, queuing.as_ref());
     let registration = registration(ident, payload, conditional, &queued_info, &types, &runner);
@@ -258,6 +281,28 @@ fn queued_options(
             format!("`{key}` is an option of queued actions: add `queued`"),
         ));
     }
+    debouncing(options)
+}
+
+/// `max_wait` and `debounce_id` refine `debounce_for`, as Laravel's own `#[job]` requires
+/// (`laravel-rust-queue-macros-0.1.4/src/job.rs`). A `delay` with `debounce_for` is allowed: it
+/// replaces the wait, and the dispatch is still debounced (`queue/debounce.rs`, `claim`).
+fn debouncing(options: &options::Options) -> syn::Result<()> {
+    let debounced = options.value("debounce_for").is_some();
+    for (key, message) in [
+        (
+            "max_wait",
+            "`max_wait` limits how long a debounced dispatch waits: add `debounce_for`",
+        ),
+        (
+            "debounce_id",
+            "`debounce_id` tells a debounced action's dispatches apart: add `debounce_for`",
+        ),
+    ] {
+        if !debounced && let Some(option) = options.value(key) {
+            return Err(syn::Error::new_spanned(&option.path, message));
+        }
+    }
     Ok(())
 }
 
@@ -284,7 +329,12 @@ fn durable_options(options: &options::Options) -> TokenStream {
             })
         });
     }
-    for key in ["timeout", "delay"] {
+    // A timeout is a span; a delay is a span or a time, which a durable run sleeps until
+    // (ADR 0008 D1).
+    for (key, target) in [
+        ("timeout", quote!(::cerebra::__private::ZonedDateTimeArithmetic)),
+        ("delay", quote!(::cerebra::__private::Delay)),
+    ] {
         if let Some(option) = options.value(key) {
             let value = &option.value;
             let setter = format_ident!("__{key}");
@@ -292,7 +342,7 @@ fn durable_options(options: &options::Options) -> TokenStream {
                 .#setter(|| {
                     #[allow(unused_imports)]
                     use ::laravel::time::ToSpan as _;
-                    ::core::convert::Into::<::cerebra::__private::ZonedDateTimeArithmetic>::into(#value)
+                    ::core::convert::Into::<#target>::into(#value)
                 })
             });
         }
@@ -300,66 +350,151 @@ fn durable_options(options: &options::Options) -> TokenStream {
     quote!(#(#setters)*)
 }
 
-/// What a queued action adds: a concrete job, and the functions that queue it (ADR 0004).
+/// What a queued action adds: a concrete job in the action's companion module, and the
+/// functions that queue it (ADR 0004, ADR 0008 D1 and D2).
 struct Queuing {
-    job: Ident,
+    alias: Ident,
+    handle: Ident,
+    defaults: Ident,
     enqueue: Ident,
     prepare: Ident,
-    push: Ident,
     dispatch: Ident,
+    dispatch_with: Ident,
+    debounce: Option<Ident>,
+    /// `#[job(..)]`'s options. Values that are expressions are evaluated by `helpers`, next to
+    /// the function, so they resolve as the user wrote them; only literals go into the module.
     job_options: Vec<TokenStream>,
-    delay: Option<TokenStream>,
+    helpers: Vec<TokenStream>,
+    connection: TokenStream,
+    delay: TokenStream,
+}
+
+/// A job's `tries` or `max_errors`: Laravel's `#[job]` takes only a whole number of at least 1
+/// (`laravel-rust-queue-macros-0.1.4/src/job.rs`, `count`). Checked here, so the error points at
+/// the value and isn't followed by errors about the job Laravel then doesn't generate.
+fn count(option: &syn::MetaNameValue) -> syn::Result<&syn::LitInt> {
+    if let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Int(count),
+        ..
+    }) = &option.value
+        && count.base10_parse::<u32>().is_ok_and(|count| count > 0)
+    {
+        return Ok(count);
+    }
+    let key = option.path.get_ident().map(ToString::to_string).unwrap_or_default();
+    Err(syn::Error::new_spanned(
+        &option.value,
+        format!("`{key}` is a whole number of at least 1, such as `{key} = 3`"),
+    ))
+}
+
+/// `fn name() -> ZonedDateTimeArithmetic`, evaluating `value` with `ToSpan` in scope, as in a
+/// job's attribute.
+fn span_helper(name: &Ident, value: &syn::Expr) -> TokenStream {
+    quote_spanned! {value.span()=>
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        fn #name() -> ::cerebra::__private::ZonedDateTimeArithmetic {
+            #[allow(unused_imports)]
+            use ::laravel::time::ToSpan as _;
+            ::core::convert::Into::<::cerebra::__private::ZonedDateTimeArithmetic>::into(#value)
+        }
+    }
 }
 
 impl Queuing {
-    fn new(options: &options::Options, ident: &Ident) -> syn::Result<Self> {
+    fn new(options: &options::Options, ident: &Ident, payload: &Type) -> syn::Result<Self> {
         let mut job_options = Vec::new();
-        if let Some(option) = options.value("name") {
-            let name = options::string(option)?;
-            job_options.push(quote!(name = #name));
-        }
-        if let Some(option) = options.value("queue") {
-            let queue = options::string(option)?;
-            job_options.push(quote!(queue = #queue));
-        }
-        for key in ["tries", "backoff", "timeout"] {
+        let mut helpers = Vec::new();
+        for key in ["name", "queue"] {
             if let Some(option) = options.value(key) {
-                let (path, value) = (&option.path, &option.value);
+                let (path, value) = (&option.path, options::string(option)?);
                 job_options.push(quote!(#path = #value));
             }
         }
-        let delay = options.value("delay").map(|option| {
-            let delay = &option.value;
-            quote_spanned! {delay.span()=>
-                .delay({
-                    #[allow(unused_imports)]
-                    use ::laravel::time::ToSpan as _;
-                    #delay
-                })
+        for key in ["tries", "max_errors"] {
+            if let Some(option) = options.value(key) {
+                let (path, value) = (&option.path, count(option)?);
+                job_options.push(quote!(#path = #value));
             }
+        }
+        if let Some(option) = options.value("backoff") {
+            let delays: Vec<&syn::Expr> = match &option.value {
+                syn::Expr::Array(array) => array.elems.iter().collect(),
+                delay => vec![delay],
+            };
+            let mut calls = Vec::new();
+            for (index, delay) in delays.into_iter().enumerate() {
+                let helper = format_ident!("__cerebra_backoff_{ident}_{index}");
+                helpers.push(span_helper(&helper, delay));
+                calls.push(quote!(super::#helper()));
+            }
+            let path = &option.path;
+            job_options.push(quote!(#path = [#(#calls),*]));
+        }
+        for key in ["timeout", "retry_for", "debounce_for", "max_wait"] {
+            if let Some(option) = options.value(key) {
+                let helper = format_ident!("__cerebra_{key}_{ident}");
+                helpers.push(span_helper(&helper, &option.value));
+                let path = &option.path;
+                job_options.push(quote!(#path = super::#helper()));
+            }
+        }
+        // A debounced job carries its ID, computed at dispatch, where the route is known
+        // (ADR 0008 D1): a keyed digest of `debounce_id`, or of `""`, Laravel's default ID.
+        let debounce = options.value("debounce_for").map(|_| {
+            let helper = format_ident!("__cerebra_debounce_id_{ident}");
+            let id = options.value("debounce_id").map_or_else(
+                || quote!(|_: &#payload| ""),
+                |option| {
+                    let id = &option.value;
+                    quote_spanned!(id.span()=> #id)
+                },
+            );
+            helpers.push(quote! {
+                #[doc(hidden)]
+                fn #helper(
+                    payload: &#payload,
+                    options: &::cerebra::DispatchOptions,
+                ) -> ::laravel::Result<::std::string::String> {
+                    ::cerebra::__private::debounce_key(payload, options, #id)
+                }
+            });
+            helper
         });
-        let pascal: String = ident
-            .to_string()
-            .split('_')
-            .map(|word| {
-                let mut letters = word.chars();
-                letters
-                    .next()
-                    .map(|first| first.to_uppercase().chain(letters).collect::<String>())
-                    .unwrap_or_default()
-            })
-            .collect();
+        let connection = options::option_tokens(options.value("connection").map(options::string).transpose()?.as_ref());
+        let delay = options::option_tokens(
+            options
+                .value("delay")
+                .map(|option| {
+                    let delay = &option.value;
+                    quote_spanned! {delay.span()=>
+                        {
+                            #[allow(unused_imports)]
+                            use ::laravel::time::ToSpan as _;
+                            ::core::convert::Into::<::cerebra::__private::Delay>::into(#delay)
+                        }
+                    }
+                })
+                .as_ref(),
+        );
         Ok(Self {
-            job: format_ident!("{pascal}Job"),
+            alias: format_ident!("__cerebra_payload_{ident}"),
+            handle: format_ident!("__cerebra_handle_{ident}"),
+            defaults: format_ident!("__cerebra_defaults_{ident}"),
             enqueue: format_ident!("__cerebra_enqueue_{ident}"),
             prepare: format_ident!("__cerebra_prepare_{ident}"),
-            push: format_ident!("__cerebra_push_{ident}"),
             dispatch: format_ident!("__cerebra_dispatch_{ident}"),
+            dispatch_with: format_ident!("__cerebra_dispatch_with_{ident}"),
+            debounce,
             job_options,
+            helpers,
+            connection,
             delay,
         })
     }
 
+    /// The items next to the function: everything that names user code.
     #[allow(clippy::too_many_arguments, reason = "the pieces of the action it generates from")]
     fn items(
         &self,
@@ -372,68 +507,65 @@ impl Queuing {
         step: &Ident,
     ) -> TokenStream {
         let Self {
-            job,
+            alias,
+            handle,
+            defaults,
             enqueue,
             prepare,
-            push,
             dispatch,
-            job_options,
+            dispatch_with,
+            helpers,
+            connection,
             delay,
+            debounce,
+            ..
         } = self;
-        let job_doc = format!("The job that runs the queued action [`{ident}`](fn@{ident}) in a worker.");
+        let (debounce_key, debounce_field) = debounce
+            .as_ref()
+            .map(|helper| (quote!(let debounce = #helper(payload, &options)?;), quote!(debounce,)))
+            .unzip();
         quote! {
-            #[doc = #job_doc]
-            #[derive(::laravel::queue::Queueable)]
-            #vis struct #job {
-                /// The payload, its sensitive values encrypted (ADR 0002 D5).
-                pub payload: ::cerebra::Stored<#payload>,
-                /// The run that queued the action, resumed while it runs.
-                #[serde(default)]
-                pub run: ::core::option::Option<::cerebra::CurrentRun>,
+            #[doc(hidden)]
+            #[allow(non_camel_case_types, dead_code)]
+            type #alias = #payload;
+
+            #(#helpers)*
+
+            /// The job's work in a worker. Services are resolved inside `run_queued`, so a
+            /// failing service is redacted and reported like the action's own error (ADR 0004 D7).
+            #[doc(hidden)]
+            async fn #handle(job: #ident::Job) -> ::laravel::Result<()> {
+                let payload = job.payload.0;
+                ::cerebra::__private::run_queued(#ident::NAME, &payload, job.run, async {
+                    #(#resolve)*
+                    ::cerebra::__private::IntoFlow::into_flow(#ident(&payload, #(#names),*).await)
+                })
+                .await
             }
 
-            // `handle` takes no services: they are resolved inside `run_queued`, so a failing
-            // service is redacted and reported like the action's own error (ADR 0004 D7).
-            #[::laravel::queue::job(#(#job_options),*)]
-            impl #job {
-                async fn handle(self) -> ::laravel::Result<()> {
-                    let payload = self.payload.0;
-                    ::cerebra::__private::run_queued(#ident::NAME, &payload, self.run, async {
-                        #(#resolve)*
-                        ::cerebra::__private::IntoFlow::into_flow(#ident(&payload, #(#names),*).await)
-                    })
-                    .await
-                }
+            /// The dispatch options the attribute gives: its connection, its queue or else the
+            /// running workflow's, and its delay.
+            #[doc(hidden)]
+            fn #defaults() -> ::cerebra::DispatchOptions {
+                ::cerebra::__private::dispatch_defaults(#connection, #queue, #delay)
             }
 
             /// Emit `ActionQueued`, then build the job, before anything reaches the queue
-            /// (ADR 0004 D6). Its queue: its own, or else the running workflow's.
+            /// (ADR 0004 D6).
             #[doc(hidden)]
             async fn #prepare(
                 payload: &#payload,
-            ) -> ::laravel::Result<(#job, ::core::option::Option<&'static str>)> {
-                let queue: ::core::option::Option<&'static str> =
-                    #queue.or_else(::cerebra::__private::fallback_queue);
-                ::cerebra::__private::queued(#ident::NAME, payload, queue).await?;
-                let job = #job {
+                options: ::cerebra::DispatchOptions,
+            ) -> ::laravel::Result<(#ident::Job, ::cerebra::DispatchOptions)> {
+                ::cerebra::__private::check_route(payload, &options)?;
+                #debounce_key
+                ::cerebra::__private::queued(#ident::NAME, payload, &options).await?;
+                let job = #ident::Job {
                     payload: ::cerebra::Stored(::core::clone::Clone::clone(payload)),
                     run: ::cerebra::__private::origin(),
+                    #debounce_field
                 };
-                ::core::result::Result::Ok((job, queue))
-            }
-
-            /// Hand the job to Laravel's queue.
-            #[doc(hidden)]
-            async fn #push(
-                job: #job,
-                queue: ::core::option::Option<&'static str>,
-            ) -> ::laravel::Result<::cerebra::JobId> {
-                let pending = job.dispatch();
-                let pending = match queue {
-                    ::core::option::Option::Some(queue) => pending.on_queue(queue),
-                    ::core::option::Option::None => pending,
-                };
-                pending #delay .await
+                ::core::result::Result::Ok((job, options))
             }
 
             /// The workflow step: queue the job in the root run's outbox, pushed after commit.
@@ -443,10 +575,10 @@ impl Queuing {
                 payload: &'a mut #payload,
             ) -> ::cerebra::BoxFuture<'a, ::laravel::Result<::cerebra::Flow>> {
                 ::std::boxed::Box::pin(async move {
-                    let (job, queue) = #prepare(&*payload).await?;
+                    let (job, options) = #prepare(&*payload, #defaults()).await?;
                     ::cerebra::__private::defer(::std::boxed::Box::new(
                         move || -> ::cerebra::BoxFuture<'static, ::laravel::Result<::cerebra::JobId>> {
-                            ::std::boxed::Box::pin(#push(job, queue))
+                            ::cerebra::__private::send(job, options)
                         },
                     ));
                     ::core::result::Result::Ok(::cerebra::Flow::Continue)
@@ -465,9 +597,27 @@ impl Queuing {
             #vis async fn #dispatch(
                 payload: #payload,
             ) -> ::laravel::Result<::core::option::Option<::cerebra::JobId>> {
+                #dispatch_with(payload, |options| options).await
+            }
+
+            /// Like `dispatch`, with this dispatch's connection, queue or delay: `options`
+            /// receives the action's own and returns the ones to use, as in
+            /// `dispatch_with(payload, |options| options.on_queue("urgent"))`. It runs after
+            /// validation and `run_if`.
+            ///
+            /// # Errors
+            ///
+            /// Returns `cerebra::Error::InvalidPayload` when the payload fails validation, and
+            /// otherwise the queue's error.
+            #[doc(hidden)]
+            #[allow(dead_code)]
+            #vis async fn #dispatch_with(
+                payload: #payload,
+                options: impl ::core::ops::FnOnce(::cerebra::DispatchOptions) -> ::cerebra::DispatchOptions,
+            ) -> ::laravel::Result<::core::option::Option<::cerebra::JobId>> {
                 let send = async {
-                    let (job, queue) = #prepare(&payload).await?;
-                    #push(job, queue).await
+                    let (job, options) = #prepare(&payload, options(#defaults())).await?;
+                    ::cerebra::__private::send(job, options).await
                 };
                 ::cerebra::__private::dispatch_action(#step(), &payload, send).await
             }
@@ -475,26 +625,76 @@ impl Queuing {
     }
 
     /// The registry's `QueuedInfo` for the action.
-    fn info(&self, queue: &TokenStream) -> TokenStream {
-        let job = &self.job;
+    fn info(&self, ident: &Ident, queue: &TokenStream) -> TokenStream {
+        let connection = &self.connection;
         quote! {
             ::cerebra::registry::QueuedInfo {
-                job: <#job as ::laravel::queue::Job>::NAME,
+                job: <#ident::Job as ::laravel::queue::Job>::NAME,
+                connection: #connection,
                 queue: #queue,
             }
         }
     }
 
-    fn exports(&self, module_vis: &TokenStream) -> TokenStream {
-        let Self { job, dispatch, .. } = self;
+    /// The items in the companion module: the job, named `Job` there, so it can't clash with a
+    /// type of the function's module (ADR 0008 D2), and the dispatch functions.
+    fn exports(&self, module_vis: &TokenStream, ident: &Ident) -> TokenStream {
+        let Self {
+            alias,
+            handle,
+            dispatch,
+            dispatch_with,
+            debounce,
+            job_options,
+            ..
+        } = self;
+        let job_doc = format!("The job that runs the queued action [`{ident}`](fn@super::{ident}) in a worker.");
+        let (debounce, debounce_field) = debounce
+            .as_ref()
+            .map(|_| {
+                (
+                    quote! {
+                        fn debounce_id(&self) -> ::std::string::String {
+                            ::core::clone::Clone::clone(&self.debounce)
+                        }
+                    },
+                    quote! {
+                        /// The debounce ID of this dispatch, as Laravel stores it: a keyed
+                        /// digest, never the ID itself (ADR 0008 D1).
+                        #[serde(default)]
+                        pub debounce: ::std::string::String,
+                    },
+                )
+            })
+            .unzip();
         quote! {
-            /// The job that runs this action in a worker.
-            #[allow(unused_imports)]
-            #module_vis use super::#job as Job;
+            #[doc = #job_doc]
+            #[derive(::laravel::queue::Queueable)]
+            pub struct Job {
+                /// The payload, its sensitive values encrypted (ADR 0002 D5).
+                pub payload: ::cerebra::Stored<super::#alias>,
+                /// The run that queued the action, resumed while it runs.
+                #[serde(default)]
+                pub run: ::core::option::Option<::cerebra::CurrentRun>,
+                #debounce_field
+            }
+
+            #[::laravel::queue::job(#(#job_options),*)]
+            impl Job {
+                async fn handle(self) -> ::laravel::Result<()> {
+                    super::#handle(self).await
+                }
+
+                #debounce
+            }
 
             /// Queue this action on its own.
             #[allow(unused_imports)]
             #module_vis use super::#dispatch as dispatch;
+
+            /// Queue this action on its own, with this dispatch's connection, queue or delay.
+            #[allow(unused_imports)]
+            #module_vis use super::#dispatch_with as dispatch_with;
         }
     }
 }
@@ -626,24 +826,52 @@ mod tests {
             quote!(
                 queued,
                 queue = "mail",
+                connection = "redis",
                 delay = 10.minutes(),
                 tries = 3,
-                backoff = [1.seconds()],
+                max_errors = 2,
+                backoff = [1.seconds(), 2.seconds()],
                 timeout = 30.seconds(),
+                retry_for = 1.hours(),
                 name = "mail.send"
             ),
             quote!(
                 pub async fn send_receipt(order: &Order, mailer: Inject<Mailer>) {}
             ),
         );
-        assert!(output.contains("pub struct SendReceiptJob"), "{output}");
+        assert!(!output.contains("SendReceiptJob"), "{output}");
+        assert!(
+            output.contains("pub mod send_receipt { # [doc = r\" The action's stable name: its module path.\"]"),
+            "{output}"
+        );
+        assert!(output.contains("pub struct Job"), "{output}");
+        assert!(
+            output.contains("Stored < super :: __cerebra_payload_send_receipt >"),
+            "{output}"
+        );
+        assert!(
+            output.contains("type __cerebra_payload_send_receipt = Order ;"),
+            "{output}"
+        );
         assert!(
             output.contains(
-                "job (name = \"mail.send\" , queue = \"mail\" , tries = 3 , backoff = [1 . seconds ()] , timeout = 30 . seconds ())"
+                "job (name = \"mail.send\" , queue = \"mail\" , tries = 3 , max_errors = 2 , \
+                 backoff = [super :: __cerebra_backoff_send_receipt_0 () , super :: __cerebra_backoff_send_receipt_1 ()] , \
+                 timeout = super :: __cerebra_timeout_send_receipt () , retry_for = super :: __cerebra_retry_for_send_receipt ())"
             ),
             "{output}"
         );
-        assert!(output.contains(". delay ({"), "{output}");
+        for helper in [
+            "fn __cerebra_backoff_send_receipt_1 ()",
+            "fn __cerebra_timeout_send_receipt ()",
+            "fn __cerebra_retry_for_send_receipt ()",
+        ] {
+            assert!(output.contains(helper), "{helper}: {output}");
+        }
+        assert!(
+            output.contains("dispatch_defaults (:: core :: option :: Option :: Some (\"redis\") , :: core :: option :: Option :: Some (\"mail\") , :: core :: option :: Option :: Some ({"),
+            "{output}"
+        );
         assert!(
             output.contains(
                 "Step :: __queued (send_receipt :: NAME , __cerebra_enqueue_send_receipt , __cerebra_call_send_receipt)"
@@ -653,9 +881,23 @@ mod tests {
         for setter in [". __tries (3)", ". __backoff (||", ". __timeout (||", ". __delay (||"] {
             assert!(output.contains(setter), "{setter}: {output}");
         }
-        assert!(output.contains("Some (\"mail\") . or_else"), "{output}");
-        assert!(output.contains("use super :: SendReceiptJob as Job"), "{output}");
-        assert!(output.contains("async fn handle (self)"), "{output}");
+        assert!(
+            output.contains("pub use super :: __cerebra_dispatch_send_receipt as dispatch"),
+            "{output}"
+        );
+        assert!(
+            output.contains("pub use super :: __cerebra_dispatch_with_send_receipt as dispatch_with"),
+            "{output}"
+        );
+        assert!(
+            output.contains("super :: __cerebra_handle_send_receipt (self) . await"),
+            "{output}"
+        );
+        assert!(
+            output.contains("connection : :: core :: option :: Option :: Some (\"redis\")"),
+            "{output}"
+        );
+        assert!(!output.contains("fn debounce_id"), "{output}");
         assert!(
             output.contains("let __cerebra_0 = < Inject < Mailer > as :: cerebra :: __private :: Resolve >"),
             "{output}"
@@ -668,8 +910,74 @@ mod tests {
             ),
         );
         assert!(plain.contains("job ()"), "{plain}");
-        assert!(plain.contains("None . or_else"), "{plain}");
-        assert!(!plain.contains(". delay"), "{plain}");
+        assert!(
+            plain.contains("dispatch_defaults (:: core :: option :: Option :: None , :: core :: option :: Option :: None , :: core :: option :: Option :: None)"),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    fn a_debounced_action_gets_its_id_from_the_payload() {
+        let output = expanded(
+            quote!(
+                queued,
+                debounce_for = 10.seconds(),
+                max_wait = 1.minutes(),
+                debounce_id = |order: &Order| order.id,
+                backoff = 5.seconds()
+            ),
+            quote!(
+                pub async fn reindex(order: &Order) {}
+            ),
+        );
+        assert!(
+            output.contains(
+                "job (backoff = [super :: __cerebra_backoff_reindex_0 ()] , debounce_for = super :: __cerebra_debounce_for_reindex () , \
+                 max_wait = super :: __cerebra_max_wait_reindex ())"
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains(
+                "fn __cerebra_debounce_id_reindex (payload : & Order , options : & :: cerebra :: DispatchOptions ,)"
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains("debounce_key (payload , options , | order : & Order | order . id)"),
+            "{output}"
+        );
+        assert!(output.contains("pub debounce : :: std :: string :: String"), "{output}");
+        assert!(
+            output.contains("let debounce = __cerebra_debounce_id_reindex (payload , & options) ? ;"),
+            "{output}"
+        );
+        assert!(
+            output.contains("fn debounce_id (& self) -> :: std :: string :: String { :: core :: clone :: Clone :: clone (& self . debounce) }"),
+            "{output}"
+        );
+
+        let default_id = expanded(
+            quote!(queued, debounce_for = 10.seconds(), delay = 3.seconds()),
+            quote!(
+                pub async fn reindex(order: &Order) {}
+            ),
+        );
+        assert!(
+            default_id.contains("debounce_key (payload , options , | _ : & Order | \"\")"),
+            "{default_id}"
+        );
+        assert!(
+            default_id.contains("Into :: < :: cerebra :: __private :: Delay > :: into (3 . seconds ())"),
+            "{default_id}"
+        );
+        let plain = expanded(
+            quote!(queued),
+            quote!(
+                pub async fn notify(order: &Order) {}
+            ),
+        );
+        assert!(!plain.contains("debounce"), "{plain}");
     }
 
     #[test]
@@ -723,6 +1031,48 @@ mod tests {
             ),
             (
                 quote!(queued, name = ""),
+                quote!(
+                    async fn a(p: &P) {}
+                ),
+                "non-empty string",
+            ),
+            (
+                quote!(connection = "redis"),
+                quote!(
+                    async fn a(p: &P) {}
+                ),
+                "`connection` is an option of queued actions",
+            ),
+            (
+                quote!(queued, max_wait = 1.minutes()),
+                quote!(
+                    async fn a(p: &P) {}
+                ),
+                "`max_wait` limits how long",
+            ),
+            (
+                quote!(queued, debounce_id = |p: &P| 1),
+                quote!(
+                    async fn a(p: &P) {}
+                ),
+                "`debounce_id` tells",
+            ),
+            (
+                quote!(queued, tries = 0),
+                quote!(
+                    async fn a(p: &P) {}
+                ),
+                "`tries` is a whole number of at least 1",
+            ),
+            (
+                quote!(queued, max_errors = many),
+                quote!(
+                    async fn a(p: &P) {}
+                ),
+                "`max_errors` is a whole number of at least 1",
+            ),
+            (
+                quote!(queued, connection = ""),
                 quote!(
                     async fn a(p: &P) {}
                 ),

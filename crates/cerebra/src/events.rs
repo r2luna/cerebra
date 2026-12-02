@@ -13,7 +13,7 @@ use laravel::event::Event;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::Payload;
+use crate::{DispatchOptions, Payload};
 
 /// A workflow started.
 #[derive(Debug, Clone, Event)]
@@ -121,12 +121,14 @@ pub struct ActionQueued {
     pub run_id: Option<Uuid>,
     /// The payload when it was queued, with sensitive values shown as `[redacted]`.
     pub payload: Value,
+    /// The connection it was sent to, or `None` for the default connection.
+    pub connection: Option<String>,
     /// The queue it was sent to, or `None` for the connection's default queue.
-    pub queue: Option<&'static str>,
+    pub queue: Option<String>,
 }
 
 impl ActionQueued {
-    pub(crate) fn at<P: Payload>(action: &'static str, payload: &P, queue: Option<&'static str>) -> Self {
+    pub(crate) fn at<P: Payload>(action: &'static str, payload: &P, options: &DispatchOptions) -> Self {
         let ActionSkipped {
             action,
             workflow,
@@ -138,7 +140,8 @@ impl ActionQueued {
             workflow,
             run_id,
             payload,
-            queue,
+            connection: options.connection().map(str::to_owned),
+            queue: options.queue().map(str::to_owned),
         }
     }
 }

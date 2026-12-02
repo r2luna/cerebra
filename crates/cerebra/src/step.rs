@@ -48,7 +48,7 @@ pub struct Durable {
     pub(crate) tries: Option<u32>,
     pub(crate) backoff: Option<fn() -> Vec<ZonedDateTimeArithmetic>>,
     pub(crate) timeout: Option<fn() -> ZonedDateTimeArithmetic>,
-    pub(crate) delay: Option<fn() -> ZonedDateTimeArithmetic>,
+    pub(crate) delay: Option<fn() -> crate::dispatch::Delay>,
 }
 
 impl<P> Step<P> {
@@ -102,7 +102,7 @@ impl<P> Step<P> {
 
     #[doc(hidden)]
     #[must_use]
-    pub const fn __delay(mut self, delay: fn() -> ZonedDateTimeArithmetic) -> Self {
+    pub const fn __delay(mut self, delay: fn() -> crate::dispatch::Delay) -> Self {
         self.durable.delay = Some(delay);
         self
     }

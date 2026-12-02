@@ -16,7 +16,7 @@ use crate::events::{
 use crate::run::{CurrentRun, Pending, Scope, keyed, remember, resume, seen};
 use crate::sensitive::Secrets;
 use crate::step::BoxFuture;
-use crate::{Error, Flow, Payload, Step, StepKind, Workflow};
+use crate::{DispatchOptions, Error, Flow, Payload, Step, StepKind, Workflow};
 
 /// Run `W` now: validate the payload, then run every step in one database transaction.
 pub(crate) async fn run_workflow<W: Workflow>(mut payload: W::Payload) -> laravel::Result<W::Payload> {
@@ -96,9 +96,9 @@ pub(crate) async fn dispatch_action<P: Payload, F: Future<Output = laravel::Resu
 pub(crate) async fn queued<P: Payload>(
     action: &'static str,
     payload: &P,
-    queue: Option<&'static str>,
+    options: &DispatchOptions,
 ) -> laravel::Result<()> {
-    ActionQueued::at(action, payload, queue).dispatch().await
+    ActionQueued::at(action, payload, options).dispatch().await
 }
 
 /// A queued action, run by a worker: as part of the run that dispatched it, with its

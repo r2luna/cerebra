@@ -32,6 +32,9 @@ trybuild = "1"
 base64 = "0.22"
 toml = "1"
 uuid = { version = "1", features = ["v7", "serde"] }
+# Keyed digests of debounce IDs (ADR 0008 D1); the versions Laravel Rust already uses.
+hmac = "0.13"
+sha2 = "0.11"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

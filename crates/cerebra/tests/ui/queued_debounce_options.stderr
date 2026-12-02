@@ -1,0 +1,23 @@
+error: `max_wait` limits how long a debounced dispatch waits: add `debounce_for`
+ --> tests/ui/queued_debounce_options.rs:7:27
+  |
+7 | #[cerebra::action(queued, max_wait = 1.minutes())]
+  |                           ^^^^^^^^
+
+error: `debounce_id` tells a debounced action's dispatches apart: add `debounce_for`
+  --> tests/ui/queued_debounce_options.rs:10:27
+   |
+10 | #[cerebra::action(queued, debounce_id = |order: &Order| order.id)]
+   |                           ^^^^^^^^^^^
+
+error: `max_errors` is a whole number of at least 1, such as `max_errors = 3`
+  --> tests/ui/queued_debounce_options.rs:13:40
+   |
+13 | #[cerebra::action(queued, max_errors = 0)]
+   |                                        ^
+
+error: expected a non-empty string, such as `name = "users.register"`
+  --> tests/ui/queued_debounce_options.rs:16:40
+   |
+16 | #[cerebra::action(queued, connection = redis)]
+   |                                        ^^^^^

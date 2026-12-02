@@ -52,7 +52,7 @@ workflows, validation, logging, testing, configuration, development):
 | `rules()` → Laravel Validator | `#[derive(Validate, cerebra::Payload)]` on the payload, `#[validate(...)]` on fields | Runs once before the first step (and before a standalone action); `Invalid` → `cerebra::Error::InvalidPayload` (422), `Failed` passes through (ADR 0003 D2) |
 | `runIf()` | `#[cerebra::action(run_if = fn_name)]` or `.run_if(...)` in the step list | `fn(&P) -> bool`; emits `ActionSkipped`; also honoured by standalone `run` (ADR 0003 D5) |
 | `runIn()` | `#[cerebra::action(queued, delay = 10.minutes())]` | `PendingDispatch::delay` at every dispatch (ADR 0004 D3) |
-| `implements ShouldQueue` | `#[cerebra::action(queued)]` | A concrete `<Name>Job { payload: Stored<P>, run }` per action; takes `&P`; `name = "…"` for a stable job name (ADR 0004 D1) |
+| `implements ShouldQueue` | `#[cerebra::action(queued)]` | A concrete `<action>::Job { payload: Stored<P>, run }` per action, in its companion module; takes `&P`; `name = "…"` for a stable job name (ADR 0004 D1, ADR 0008 D2) |
 | `#[OnQueue('x')]` | `queue = "x"` attribute argument on action/workflow | Action queue, else the running workflow's (nested: its own), else default (ADR 0004 D2) |
 | `cancelWorkflow()` | Return `Ok(Flow::Cancel)` (vs `Ok(Flow::Continue)`) | Explicit return value, no magic flag on the payload |
 | `class Workflow` + `$actions` | `#[cerebra::workflow]` struct implementing `Workflow { type Payload; fn steps() }` | |
@@ -334,7 +334,8 @@ Application::configure()
   Laravel `#[workflow]` adapter, `<Workflow>Durable { payload: Stored<P> }`, and
   `<Workflow>::start(payload)`. The generic driver `durable::drive::<W>` sits behind it.
 - Each action is `run.step("<action name>", …)`, and repeats are `name#2`, `name#3`. Events
-  are emitted inside steps (`cerebra:processing`, `cerebra:processed`, `cerebra:failed`).
+  are emitted inside steps (`cerebra:processing`, `cerebra:processed`, `cerebra:failed`, renamed
+  `cerebra:failure` by ADR 0008 D4).
   `run_if` is pure, and the replay rule is that I/O happens only inside actions.
 - Step outputs are the payload as `Stored<P>` (never `snapshot()`). Errors handed to Laravel
   are redacted (ADR 0002 D7), and this is asserted on the real workflow rows.
@@ -405,8 +406,25 @@ Application::configure()
 
 ### Next steps / v2
 
-Everything deferred or recorded as a known limitation in ADRs 0001–0007, and the decisions
+Everything deferred or recorded as a known limitation in ADRs 0001–0008, and the decisions
 still open.
+
+**Done in v2, batch 1 (ADR 0008)**
+
+- ~~Expose Laravel's remaining job options on queued actions~~: `connection` (applied per
+  dispatch: Laravel Rust 0.1.4's `#[job]` has no connection), `retry_for`, `max_errors`,
+  `debounce_for`, `max_wait` and a payload `debounce_id`; per-dispatch overrides through
+  `<action>::dispatch_with(payload, |d| d.on_connection(..).on_queue(..).delay(..))`; routes
+  holding a payload secret are refused; debounce IDs are stored as an HMAC under `APP_KEY`;
+  `delay` takes a span or a time (D1).
+- ~~The generated `<Name>Job` structs can clash with a user type~~: a queued action's job is
+  `<action>::Job`, defined in the companion module (D2). Workflows keep `<Workflow>Job` and
+  `<Workflow>Durable`: a struct has no companion module (D2, known limitation).
+- ~~The debug assertion that the step list is stable between replays (§8)~~: `cerebra:processing`
+  records the list; a debug build fails a replay whose list differs, naming the first
+  differing step; a release build warns (D3).
+- ~~`workflow:retry` doesn't re-announce a second failure as `WorkflowError`~~: `cerebra:failure` (renamed from `cerebra:failed`)
+  is recorded as failed, so a retry deletes it (D4).
 
 **Release (maintainer only)**
 
@@ -418,10 +436,11 @@ still open.
 
 **Runtime and queues**
 
-- Expose Laravel's remaining job options on queued actions: `connection`, `retry_for`,
-  `max_errors`, debouncing, and per-dispatch overrides such as `on_connection` (ADR 0004).
-- The generated `<Name>Job` structs can clash with a user type of the same name in that
-  module (ADR 0004).
+- A queued workflow's `<Workflow>Job` and a durable workflow's `<Workflow>Durable` can still
+  clash with a user type of that name (ADR 0008 D2).
+- Cerebra repeats Laravel's private routing rule so a `sync` dispatch doesn't claim a waiting
+  debounced job's ID (ADR 0008 D1); report upstream that `send` should check `runs_inline`
+  before `debounce::claim`.
 - A queued job's `failed` hook sees the redacted error, not the original type (ADR 0004 D7).
 - Brain's event `meta` timestamps aren't ported; timestamps come from `tracing` (ADR 0003).
 - Payload reuse across workflows: accessor-trait derives (§7.4).
@@ -430,12 +449,12 @@ still open.
 **Durable workflows (ADR 0005)**
 
 - Flatten nested workflows into the outer run's steps (D8).
-- `workflow:retry` doesn't re-announce a second failure as `WorkflowError`.
 - A step error that held a secret loses `fatal` / `retry_after`.
 - An after-commit failure fails the run only at its end, and `workflow:retry` can't get past
   it.
-- `run_if` runs on every replay. The planned debug assertion that the step list is stable
-  between replays (§8) isn't built.
+- `run_if` runs on every replay, so it must stay pure and cheap.
+- A changed step list only warns in release builds (ADR 0008 D3); decide whether it should
+  fail there too.
 - `purge_when_finished` is opt-in (`start_with`), not the default (D10).
 
 **Sensitive data (ADR 0002)**
@@ -524,7 +543,7 @@ wrong payload type in `steps![]` gives a readable error".
   crate.
 - **Durable workflow semantics differ from Bus chains.** Replay means `steps()`
   has to be deterministic. Document it and add a debug assertion that the
-  step list is stable between replays.
+  step list is stable between replays. *Done: ADR 0008 D3.*
 - ~~Testing needs PostgreSQL.~~ Resolved in Phase 0: `refresh_database` supports
   in-memory SQLite, so CI runs without a database service. A Postgres compatibility job
   can be added later.

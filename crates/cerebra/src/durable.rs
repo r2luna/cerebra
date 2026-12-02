@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::dispatch::Sleep;
 use crate::events::{
     ActionCancelled, ActionError, ActionSkipped, WorkflowError, WorkflowProcessed, WorkflowProcessing,
 };
@@ -36,8 +37,17 @@ use crate::{Flow, Payload, Step, Stored, Workflow};
 pub const STARTED: &str = "cerebra:processing";
 /// The step that emits `WorkflowProcessed`, after the last action.
 pub const FINISHED: &str = "cerebra:processed";
-/// The step that emits `WorkflowError`, once a step has failed for good.
-pub const FAILED: &str = "cerebra:failed";
+/// The step that emits `WorkflowError`, once a step has failed for good. It is recorded as
+/// failed, so `workflow:retry` deletes it (ADR 0008 D4).
+pub const FAILED: &str = "cerebra:failure";
+/// The name the step had before ADR 0008, when it completed: a run that failed then keeps a
+/// completed entry under it, which `workflow:retry` doesn't delete. The step was renamed so that
+/// such a run, retried, still announces its next failure.
+pub const FAILED_V1: &str = "cerebra:failed";
+/// What the `cerebra:failure` step records as its error: it fails on purpose, so that
+/// `workflow:retry` deletes it with the step that failed (ADR 0008 D4).
+pub const ANNOUNCED: &str = "the run failed and `WorkflowError` was announced; \
+     this step is recorded as failed so that `workflow:retry` announces a later failure again";
 
 /// Validate the payload, then start a run of the durable workflow's adapter with `start`.
 pub(crate) async fn start<W, F, Started, T>(payload: W::Payload, start: F) -> laravel::Result<T>
@@ -72,13 +82,23 @@ async fn chain<P>(durable: &mut Driver<'_>, steps: &[Step<P>], mut payload: P) -
 where
     P: Payload + Serialize + DeserializeOwned,
 {
-    durable.announce(STARTED, durable.processing()).await?;
+    let planned = plan(steps.iter().map(Step::name));
+    let recorded = durable
+        .announce(STARTED, durable.processing(), Value::from(planned.clone()))
+        .await?;
+    stable(
+        durable.workflow,
+        durable.run_id,
+        &recorded,
+        &planned,
+        cfg!(debug_assertions),
+    )?;
     for (index, step) in steps.iter().enumerate() {
         let name = durable.name(step.name());
         // `run_if` is a pure function of the payload, which replays the same way (ADR 0001 Q5).
         if step.should_skip(&payload) {
             let skipped = async { ActionSkipped::at(step.name(), &payload).dispatch().await };
-            durable.announce(&name, Box::pin(skipped)).await?;
+            durable.announce(&name, Box::pin(skipped), Value::Null).await?;
             continue;
         }
         let next = steps.get(index + 1).map(Step::name);
@@ -139,6 +159,48 @@ where
         cancelled: settled.cancelled,
         follow_up: settled.follow_up,
     })
+}
+
+/// The step names of a step list, in order: each action's name, then `name#2`, `name#3`, … for
+/// the same action further down (ADR 0005 D3). `cerebra:processing` records it when a run
+/// starts (ADR 0008 D3).
+fn plan(actions: impl Iterator<Item = &'static str>) -> Vec<String> {
+    let mut names = Names::default();
+    actions.map(|action| names.next(action)).collect()
+}
+
+/// Check that `steps()` gave the list `cerebra:processing` recorded when the run started
+/// (ADR 0008 D3). Laravel replays by step name and never compares the lists, so a list that
+/// changed between advances would silently skip, repeat or reorder actions.
+///
+/// `strict` (debug builds) fails the run with an error naming the first step that differs; a
+/// release build logs the same text as a warning and goes on, since Laravel itself treats some
+/// changes, such as an added step, as safe. A run recorded before Cerebra recorded its list
+/// (`null`) isn't checked.
+fn stable(workflow: &str, run_id: Uuid, recorded: &Value, planned: &[String], strict: bool) -> laravel::Result<()> {
+    let Ok(recorded) = serde_json::from_value::<Vec<String>>(recorded.clone()) else {
+        return Ok(());
+    };
+    let Some(index) = (0..recorded.len().max(planned.len())).find(|&index| recorded.get(index) != planned.get(index))
+    else {
+        return Ok(());
+    };
+    let position = index + 1;
+    let change = match (recorded.get(index), planned.get(index)) {
+        (Some(was), Some(is)) => format!("step {position} was `{was}` when the run started and is `{is}` now"),
+        (Some(was), None) => format!("step {position}, `{was}`, was removed"),
+        (None, _) => format!("step {position}, `{}`, was added", planned[index]),
+    };
+    let message = format!(
+        "the steps of the durable workflow `{workflow}` changed while run {run_id} was in flight: {change}. \
+         `steps()` must return the same list on every replay; finish or cancel the runs in flight \
+         before changing it (ADR 0005 D3)"
+    );
+    if strict {
+        return Err(laravel::Error::msg(message));
+    }
+    tracing::warn!(target: crate::listeners::TARGET, workflow, run_id = %run_id, "{message}");
+    Ok(())
 }
 
 /// A step's payload, restored from what it recorded.
@@ -222,8 +284,25 @@ struct Driver<'r> {
     queue: Option<&'static str>,
     run_id: Uuid,
     seen: Arc<Mutex<Secrets>>,
-    names: HashMap<&'static str, u32>,
+    names: Names,
     follow_ups: Vec<FollowUp>,
+}
+
+/// Step names, made unique as Laravel needs: an action's name, then `name#2`, `name#3`, … for
+/// the same action further down the list (ADR 0005 D3).
+#[derive(Default)]
+struct Names(HashMap<&'static str, u32>);
+
+impl Names {
+    fn next(&mut self, action: &'static str) -> String {
+        let count = self.0.entry(action).or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            action.to_owned()
+        } else {
+            format!("{action}#{count}")
+        }
+    }
 }
 
 impl<'r> Driver<'r> {
@@ -234,7 +313,7 @@ impl<'r> Driver<'r> {
             queue,
             run_id: run.id().to_string().parse().unwrap_or_default(),
             seen: Arc::new(Mutex::new(secrets.clone())),
-            names: HashMap::new(),
+            names: Names::default(),
             follow_ups: Vec::new(),
         }
     }
@@ -244,16 +323,9 @@ impl<'r> Driver<'r> {
         self.follow_ups.extend(follow_up);
     }
 
-    /// The step name of the next step for `action`: its name, then `name#2`, `name#3`, … for
-    /// the same action further down the list, since Laravel needs unique names (ADR 0005 D3).
+    /// The step name of the next step for `action` (ADR 0005 D3).
     fn name(&mut self, action: &'static str) -> String {
-        let count = self.names.entry(action).or_insert(0);
-        *count += 1;
-        if *count == 1 {
-            action.to_owned()
-        } else {
-            format!("{action}#{count}")
-        }
+        self.names.next(action)
     }
 
     /// Add a replayed step's secrets to the run's.
@@ -288,12 +360,17 @@ impl<'r> Driver<'r> {
     /// A step that only emits an event; replay doesn't emit it again. It has one try, so a
     /// failing listener fails the run at once, as in a plain run, instead of dispatching the
     /// event again to the listeners that succeeded. Its error, or panic, is redacted like an
-    /// action's (ADR 0005 D2, D9).
-    async fn announce(&self, name: &str, event: BoxFuture<'_, laravel::Result<()>>) -> laravel::Result<()> {
+    /// action's (ADR 0005 D2, D9). It records `record`, which a replay returns instead.
+    async fn announce(
+        &self,
+        name: &str,
+        event: BoxFuture<'_, laravel::Result<()>>,
+        record: Value,
+    ) -> laravel::Result<Value> {
         let seen = Arc::clone(&self.seen);
         let work = Box::pin(async move {
             let caught = Caught(Box::pin(async move { event.await.map(|()| Flow::Continue) })).await;
-            announced(caught, &locked(&seen))
+            announced(caught, &locked(&seen)).map(|()| record)
         });
         self.run.step(name, self.scope().enter(work)).tries(1).await
     }
@@ -307,7 +384,11 @@ impl<'r> Driver<'r> {
         work: BoxFuture<'static, laravel::Result<Recorded>>,
     ) -> laravel::Result<Recorded> {
         if let Some(delay) = options.delay {
-            self.run.sleep(delay()).named(format!("{name}:delay")).await?;
+            let sleep = match delay().sleep() {
+                Sleep::For(span) => self.run.sleep(span),
+                Sleep::Until(time) => self.run.sleep_until(time),
+            };
+            sleep.named(format!("{name}:delay")).await?;
         }
         let mut step = self.run.step(name, work);
         if let Some(tries) = options.tries {
@@ -326,8 +407,8 @@ impl<'r> Driver<'r> {
             workflow: self.workflow,
             run_id: self.run_id,
         };
-        let finished = match self.announce(FINISHED, Box::pin(event.dispatch())).await {
-            Ok(()) => self.committed(),
+        let finished = match self.announce(FINISHED, Box::pin(event.dispatch()), Value::Null).await {
+            Ok(_) => self.committed(),
             Err(error) => Err(error),
         };
         match finished {
@@ -366,11 +447,14 @@ impl<'r> Driver<'r> {
             let reported = secrets.clone();
             let announced = async move {
                 report(event.dispatch().await, &reported);
-                Ok(())
+                Err(laravel::Error::msg(ANNOUNCED))
             };
             // A failing listener is reported, as in a plain run; a panicking one fails this
-            // step, redacted, and the run fails with its own error either way.
-            let _ = self.announce(FAILED, Box::pin(announced)).await;
+            // step, redacted, and the run fails with its own error either way. The step
+            // itself always fails, so Laravel records it as failed and `workflow:retry`, which
+            // deletes a run's failed steps, lets the next failure announce itself again
+            // (ADR 0008 D4).
+            let _ = self.announce(FAILED, Box::pin(announced), Value::Null).await;
         }
         handed(error, &secrets)
     }
@@ -473,5 +557,47 @@ impl Future for Caught<'_> {
                 .or_else(|| panic.downcast_ref::<String>().cloned())
                 .unwrap_or_default())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn checked(recorded: &Value, planned: &[&'static str], strict: bool) -> Result<(), String> {
+        let planned = plan(planned.iter().copied());
+        stable("orders.place", Uuid::nil(), recorded, &planned, strict).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn the_plan_names_repeated_actions_as_their_steps() {
+        assert_eq!(plan(["a", "b", "a", "a"].into_iter()), ["a", "b", "a#2", "a#3"]);
+    }
+
+    #[test]
+    fn an_unchanged_or_unrecorded_list_passes() {
+        assert_eq!(checked(&json!(["a", "b", "a#2"]), &["a", "b", "a"], true), Ok(()));
+        assert_eq!(checked(&Value::Null, &["a"], true), Ok(()), "recorded before v2");
+    }
+
+    #[test]
+    fn a_changed_list_names_the_first_step_that_differs() {
+        let error = checked(&json!(["a", "b", "c"]), &["a", "c", "b"], true).unwrap_err();
+        assert!(error.contains("`orders.place` changed while run 00000000-0000-0000-0000-000000000000"));
+        assert!(
+            error.contains("step 2 was `b` when the run started and is `c` now"),
+            "{error}"
+        );
+        let added = checked(&json!(["a"]), &["a", "b"], true).unwrap_err();
+        assert!(added.contains("step 2, `b`, was added"), "{added}");
+        let removed = checked(&json!(["a", "b"]), &["a"], true).unwrap_err();
+        assert!(removed.contains("step 2, `b`, was removed"), "{removed}");
+    }
+
+    #[test]
+    fn a_release_build_only_warns() {
+        assert_eq!(checked(&json!(["a", "b"]), &["b", "a"], false), Ok(()));
     }
 }

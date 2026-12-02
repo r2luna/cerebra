@@ -38,6 +38,8 @@ toml.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+hmac.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 # Tests run on in-memory SQLite (ADR 0001): no PostgreSQL service needed.

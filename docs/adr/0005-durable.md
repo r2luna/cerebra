@@ -91,7 +91,7 @@ impl RegisterUserDurable {
 | `<action>` | the action, or `ActionSkipped` when `run_if` is `false` | `Recorded` / `()` |
 | `<action>:delay` (a sleep) | a queued action's delay (D5) | — |
 | `cerebra:processed` | `WorkflowProcessed` | `()` |
-| `cerebra:failed` | `WorkflowError`, once a step failed for good | `()` |
+| `cerebra:failed` (`cerebra:failure` since ADR 0008 D4) | `WorkflowError`, once a step failed for good | `()` |
 
 - **Replay never emits an event again.** Events sit inside steps, so a replay returns the
   recorded output and doesn't dispatch them. `resumed_runs_replay_completed_actions_without_running_them`
@@ -337,15 +337,16 @@ When a step fails for good (`StepFailed`), the driver emits `WorkflowError` in a
 
 ## Known limitations
 
-- **`workflow:retry` after a failure doesn't announce a second failure.** The
-  `cerebra:failed` step is already recorded, so if the retried step fails again, no new
-  `WorkflowError` is dispatched. Laravel's `RunFailed` still is.
+- ~~**`workflow:retry` after a failure doesn't announce a second failure.**~~ Fixed by
+  [ADR 0008](0008-v2-runtime.md) D4: the step, renamed `cerebra:failure`, is recorded as a failed step, which
+  `workflow:retry` deletes.
 - **A redacted step error loses `fatal` / `retry_after`** (D9).
 - **An after-commit failure fails the run only at its end** (D4). Its committed data stays.
   `workflow:retry` replays to the same recorded follow-up and fails again: the follow-up work
   itself must be redone by hand, as after a plain run's `AfterCommitError`.
 - **Nested workflows aren't flattened** (D8).
-- **`run_if` runs on every replay.** It must stay pure and cheap (ADR 0001 Q5).
+- **`run_if` runs on every replay.** It must stay pure and cheap (ADR 0001 Q5). The step
+  list itself is checked on replay since [ADR 0008](0008-v2-runtime.md) D3.
 
 ## Tests
 

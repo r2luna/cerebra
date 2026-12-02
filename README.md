@@ -237,6 +237,50 @@ pub async fn welcome_again(payload: RegisterUser) -> laravel::Result<()> {
     Ok(())
 }
 
+pub async fn welcome_now(payload: RegisterUser) -> laravel::Result<()> {
+    // Override where and when this one dispatch goes; validation and `run_if` still come first.
+    send_welcome_email::dispatch_with(payload, |dispatch| {
+        dispatch.on_connection("redis").on_queue("urgent").delay(0.seconds())
+    })
+    .await?;
+    Ok(())
+}
+
+fn main() {}
+```
+
+A queued action takes the rest of Laravel's job options:
+
+| Option | Laravel | Notes |
+| --- | --- | --- |
+| `queue = ".."`, `name = ".."` | `#[job(queue, name)]` | Set `name` before production: a moved action keeps its jobs |
+| `connection = ".."` | `PendingDispatch::on_connection` | Applied at every dispatch; Laravel's `#[job]` has no connection |
+| `delay = ..` | `PendingDispatch::delay` | Brain's `runIn()`: a span, or a `Timestamp` / `ZonedDateTime` |
+| `tries = 3`, `max_errors = 2` | `#[job(tries, max_errors)]` | Whole numbers of at least 1 |
+| `backoff = [..]`, `timeout = ..`, `retry_for = ..` | `#[job(..)]` | Spans such as `1.minutes()` |
+| `debounce_for = ..`, `max_wait = ..` | `#[job(debounce_for, max_wait)]` | A `delay` replaces the wait, and the dispatch is still debounced |
+| `debounce_id = f` | `Job::debounce_id` | `f: Fn(&P) -> impl ToString`; Laravel stores only its keyed digest (HMAC with `APP_KEY`) |
+
+```rust
+use cerebra::prelude::*;
+use laravel::time::ToSpan;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, laravel::validation::Validate, cerebra::Payload)]
+pub struct Reindex {
+    pub product_id: i64,
+}
+
+/// Of the dispatches for one product within 30 seconds, only the latest runs.
+#[cerebra::action(
+    queued,
+    connection = "redis",
+    debounce_for = 30.seconds(),
+    max_wait = 5.minutes(),
+    debounce_id = |payload: &Reindex| payload.product_id
+)]
+pub async fn reindex_product(_payload: &Reindex) {}
+
 fn main() {}
 ```
 
@@ -246,6 +290,12 @@ fn main() {}
   the connection's default.
 - A queued payload is stored with every sensitive value encrypted, and the error a failed job
   leaves in `failed_jobs` is redacted.
+- A connection or queue that holds a sensitive value of the payload is refused: routes are
+  stored and logged in plain text. A debounce ID may use `.expose()`, since only its digest is
+  stored, but one that shows a value masked (`[redacted]`) is refused, as it would merge
+  unrelated dispatches. A dispatch to a `sync` connection runs at once and doesn't debounce.
+- The job is `<action>::Job`, in the action's companion module, so it never clashes with a type
+  of yours. Its default name is its path, such as `app::actions::send_welcome_email::Job`.
 - `#[cerebra::workflow(queued)]` queues a whole workflow with `MyWorkflow::dispatch(payload)`.
 
 ### Durable workflows
@@ -330,6 +380,10 @@ fn main() {}
 - Errors that Laravel stores with a failed step or run are redacted.
 - A step can run twice if a worker crashes between its commit and its record, so pass
   `step_key` to the external services you call.
+- `steps()` must return the same list on every replay. A run records its list when it starts;
+  in a debug build, a replay whose list differs fails with an error naming the first step that
+  changed, and a release build logs it as a warning.
+- `workflow:retry` replays a failed run; if it fails again, `WorkflowError` is announced again.
 
 ## Sensitive data
 
@@ -560,12 +614,12 @@ These are recorded, with their reasons, in [`docs/adr/`](docs/adr):
   - a `SensitiveString` passed as a route parameter or a query binding uses its real value;
   - a short secret, such as a `Sensitive<u8>`, redacts every occurrence of it in a message;
   - the key `$cerebra_sensitive` is reserved in stored payloads (ADR 0002).
-- **Queued actions:** `connection`, `retry_for`, `max_errors`, debouncing and per-dispatch
-  overrides aren't exposed yet (ADR 0004).
+- **Queued actions:** a queued workflow's job is still `<Workflow>Job`, next to the workflow;
+  rotating `APP_KEY` changes debounce IDs; to keep a `sync` dispatch from discarding waiting
+  debounced jobs, Cerebra repeats Laravel's private routing rule (ADR 0008).
 - **Durable workflows** (ADR 0005):
   - nested workflows run as one step and aren't flattened;
   - a step error that held a secret loses Laravel's `fatal` / `retry_after` marking;
-  - `workflow:retry` doesn't re-announce a second failure as `WorkflowError`;
   - `run_if` runs on every replay, so it must be pure.
 - **Old input:** an invalid browser form gets the payload's non-sensitive fields as old input,
   not the raw form, and an application's `dont_flash` list doesn't apply to it (ADR 0006).

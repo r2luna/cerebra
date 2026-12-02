@@ -159,6 +159,46 @@ impl Workflow for Chain {
     }
 }
 
+/// An absolute delay in a durable workflow: a `sleep_until` (ADR 0008 D1).
+#[cerebra::action(queued, delay = in_an_hour())]
+pub async fn notify_later(order: &Order) -> laravel::Result<()> {
+    deliver("later", order).await
+}
+
+fn in_an_hour() -> laravel::time::Timestamp {
+    laravel::now().timestamp() + std::time::Duration::from_secs(3600)
+}
+
+#[cerebra::workflow(durable, name = "cerebra.tests.later")]
+pub struct Later;
+
+impl Workflow for Later {
+    type Payload = Order;
+
+    fn steps() -> Steps<Order> {
+        steps![reserve, notify_later]
+    }
+}
+
+/// Whether `Shifting::steps()` returns its second list: a step list that isn't stable between
+/// replays, as a `steps()` reading the clock or the environment would be (ADR 0008 D3).
+static SHIFTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cerebra::workflow(durable, name = "cerebra.tests.shifting")]
+pub struct Shifting;
+
+impl Workflow for Shifting {
+    type Payload = Order;
+
+    fn steps() -> Steps<Order> {
+        if SHIFTED.load(std::sync::atomic::Ordering::SeqCst) {
+            steps![reserve, charge, notify]
+        } else {
+            steps![reserve, notify, charge]
+        }
+    }
+}
+
 #[cerebra::workflow(durable, name = "cerebra.tests.retrying")]
 pub struct Retrying;
 
@@ -471,7 +511,9 @@ adapters!(
     FailingDurable,
     DecliningDurable,
     PanickingDurable,
-    SlowDurable
+    SlowDurable,
+    ShiftingDurable,
+    LaterDurable
 );
 
 /// The final payload a completed run kept as its output.
@@ -702,6 +744,79 @@ async fn a_recorded_payload_that_no_longer_restores_fails_the_run(app: Applicati
     Ok(())
 }
 
+/// ADR 0008 D3: `cerebra:processing` records the step list a run started with, and a replay
+/// whose `steps()` gives another list fails the run (in a debug build) with an error naming
+/// the first step that differs, instead of running `charge` where `notify` was.
+#[cfg(debug_assertions)]
+#[laravel::test(app = app)]
+async fn a_changed_step_list_fails_the_replay(app: Application) -> laravel::Result<()> {
+    let events = event::fake().only::<WorkflowError>();
+    let run = app.workflow(adapter::<ShiftingDurable>(order())).await;
+    run.assert_sleeping();
+    assert_eq!(deliveries().await?, ["reserve"]);
+
+    SHIFTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    app.travel(1.hours());
+    run.advance().await;
+    SHIFTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    run.assert_failed_with(&format!(
+        "step 2 was `{}` when the run started and is `{}` now",
+        notify::NAME,
+        charge::NAME
+    ));
+    run.assert_failed_with("the steps of the durable workflow `cerebra.tests.shifting` changed while run");
+    run.assert_step_not_ran(charge::NAME);
+    assert_eq!(deliveries().await?, ["reserve"], "nothing ran on the changed list");
+    events.assert_not_dispatched::<WorkflowError>();
+    Ok(())
+}
+
+/// The recorded list is the step names, `#n` suffixes included; a run recorded before the list
+/// was (`null`) isn't checked, and a list that lost a step names it.
+#[cfg(debug_assertions)]
+#[laravel::test(app = app)]
+async fn the_recorded_step_list_is_checked_by_name(app: Application) -> laravel::Result<()> {
+    let run = app.workflow(adapter::<ChainDurable>(order())).await;
+    run.assert_sleeping();
+    let planned = serde_json::json!([
+        reserve::NAME,
+        charge::NAME,
+        format!("{}#2", reserve::NAME),
+        notify_priority::NAME,
+        notify::NAME,
+    ]);
+    let recorded = run
+        .info()
+        .unwrap()
+        .steps()
+        .iter()
+        .find(|step| step.name() == cerebra::__private::STARTED)
+        .map(laravel::workflow::StepInfo::status);
+    assert_eq!(recorded, Some(workflow::store::EntryStatus::Completed));
+
+    let old = app
+        .workflow(adapter::<ChainDurable>(order()))
+        .with_step(cerebra::__private::STARTED, serde_json::Value::Null)
+        .await;
+    old.assert_sleeping();
+
+    let longer = app
+        .workflow(adapter::<ChainDurable>(order()))
+        .with_step(cerebra::__private::STARTED, {
+            let mut longer = planned.as_array().unwrap().clone();
+            longer.push(serde_json::json!("gone::step"));
+            serde_json::Value::from(longer)
+        })
+        .await;
+    longer.assert_failed_with("step 6, `gone::step`, was removed");
+    let same = app
+        .workflow(adapter::<ChainDurable>(order()))
+        .with_step(cerebra::__private::STARTED, planned)
+        .await;
+    same.assert_sleeping();
+    Ok(())
+}
+
 // ------------------------------------------------------------------ cancel and nesting
 
 /// `Flow::Cancel` stops the run for good, across a replay. The run is forced to advance again
@@ -822,8 +937,75 @@ async fn a_failed_run_is_redacted(app: Application) -> laravel::Result<()> {
     assert_eq!((reserved, tried), (1, 2));
     events.assert_dispatched_times::<ActionError>(2);
     events.assert_dispatched_times::<WorkflowProcessing>(1);
-    // Known limitation (ADR 0005): the second failure isn't announced again.
+    // ADR 0008 D4: the second failure is announced again. `cerebra:failure` is recorded as a
+    // failed step, which `workflow:retry` deletes with the step that failed.
+    let failed = events.dispatched::<WorkflowError>();
+    assert_eq!(failed.len(), 2, "each failure is announced");
+    assert!(
+        failed
+            .iter()
+            .all(|event| event.message.contains("token [redacted] was rejected") && !event.committed)
+    );
+    let info = run.info().unwrap();
+    let announced = info
+        .steps()
+        .iter()
+        .find(|step| step.name() == cerebra::__private::FAILED)
+        .expect("the failed step");
+    assert_eq!(announced.status(), workflow::store::EntryStatus::Failed);
+    assert_eq!(announced.error(), Some(cerebra::__private::ANNOUNCED));
+    Ok(())
+}
+
+/// Review major: a run that failed before ADR 0008 kept a **completed** `cerebra:failed` entry,
+/// which `workflow:retry` doesn't delete. The step is now `cerebra:failure`, so the retried run's
+/// next failure is still announced. The v1 entry is seeded as v1 left it, in Laravel's database
+/// store, and the v2 one removed.
+#[laravel::test(app = stored)]
+async fn a_run_failed_before_v2_still_announces_its_next_failure(app: Application) -> laravel::Result<()> {
+    let events = event::fake().only::<WorkflowError>();
+    let run = app.workflow(adapter::<FailingDurable>(order())).await;
+    run.assert_failed_with("token [redacted] was rejected");
     events.assert_dispatched_times::<WorkflowError>(1);
+    let (v1, v2) = (cerebra::__private::FAILED_V1, cerebra::__private::FAILED);
+    let seeded = laravel::db::query!(
+        "UPDATE workflow_steps SET name = {v1}, status = 'completed', error = NULL WHERE name = {v2}"
+    )
+    .update()
+    .await?;
+    assert_eq!(seeded, 1);
+
+    app.command(&format!("workflow:retry {}", run.id()))
+        .await
+        .assert_successful();
+    run.advance().await;
+    run.assert_failed_with("token [redacted] was rejected");
+    events.assert_dispatched_times::<WorkflowError>(2);
+    let info = run.info().unwrap();
+    let status = |name: &str| {
+        info.steps()
+            .iter()
+            .find(|step| step.name() == name)
+            .map(laravel::workflow::StepInfo::status)
+    };
+    assert_eq!(status(v1), Some(workflow::store::EntryStatus::Completed), "left alone");
+    assert_eq!(status(v2), Some(workflow::store::EntryStatus::Failed));
+    Ok(())
+}
+
+/// Review minor: an absolute delay becomes a durable `sleep_until`.
+#[laravel::test(app = app)]
+async fn an_absolute_delay_sleeps_until_its_time(app: Application) -> laravel::Result<()> {
+    let run = app.workflow(adapter::<LaterDurable>(order())).await;
+    run.assert_sleeping();
+    assert_eq!(deliveries().await?, ["reserve"]);
+    app.travel(30.minutes());
+    run.advance().await;
+    run.assert_sleeping();
+    app.travel(31.minutes());
+    run.advance().await;
+    run.assert_completed();
+    assert_eq!(deliveries().await?, ["reserve", "later"]);
     Ok(())
 }
 

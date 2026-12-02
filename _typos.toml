@@ -4,3 +4,5 @@ extend-exclude = [".reference/", "spike/", "target/", "*.lock"]
 [default.extend-words]
 # `cerebra:show`'s label for queries, as PHP Brain's `Printer` prints it (ADR 0007 D3).
 QERY = "QERY"
+# Laravel Rust's type `laravel::crypt::Encrypter` (ADR 0008 D1).
+Encrypter = "Encrypter"

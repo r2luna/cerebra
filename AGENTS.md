@@ -13,6 +13,9 @@ It's a port of the *model*, not a line-by-line translation.
   `0006-config-provider.md` records `CerebraConfig`, the provider, the log listeners and the
   `422` rendering of `InvalidPayload`.
   `0007-console.md` records the generators, `cerebra:show` and `cerebra:run`.
+  `0008-v2-runtime.md` records v2 batch 1: the remaining job options, `dispatch_with`, the job
+  in the companion module (`<action>::Job`), the durable step-list check and `workflow:retry`
+  re-announcing `WorkflowError`.
   `0003-core-runtime.md` records the sync runtime's decisions (validation, cancel, events,
   run context, `Inject<T>` parameters, coverage policy). `0002-sensitive.md` records
   sensitive data: the types, keys, redaction and the encrypted `Stored<T>` form.

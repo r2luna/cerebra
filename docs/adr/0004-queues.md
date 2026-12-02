@@ -194,9 +194,11 @@ and `error` is the redacted message (`a_failed_job_row_holds_no_secret`). A muta
   `Clone + Serialize + DeserializeOwned`. Missing bounds are reported by the compiler at the
   generated job.
 - The generated `<PascalName>Job` and `<Workflow>Job` structs can clash with a user type of
-  the same name in that module; rename one of them.
+  the same name in that module; rename one of them. *Superseded for actions by
+  [ADR 0008](0008-v2-runtime.md) D2: the job is `<action>::Job`, in the companion module.*
 - Not exposed in v1: `connection`, `timeout`, `retry_for`, `max_errors`, debouncing, and
   per-dispatch overrides (`on_connection`). They are passthroughs that can be added later.
+  *Added in [ADR 0008](0008-v2-runtime.md) D1 (`timeout` came with ADR 0005 D6).*
 - Chains (`$chain = true`) are durable workflows: Phase 4.
 
 ## Tests

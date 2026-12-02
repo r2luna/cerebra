@@ -33,6 +33,7 @@ struct Line<'a> {
     status: Option<u16>,
     message: Option<&'a str>,
     committed: Option<bool>,
+    connection: Option<&'a str>,
     queue: Option<&'a str>,
 }
 
@@ -67,20 +68,21 @@ impl Line<'_> {
         let status = shown(self.status.map(|status| status.to_string()));
         let error_message = text(self.message);
         let committed = shown(self.committed.map(|committed| committed.to_string()));
+        let connection = text(self.connection);
         let queue = text(self.queue);
         let timestamp = laravel::now().strftime("%Y-%m-%d %H:%M:%S").to_string();
         if error {
             tracing::error!(
                 target: TARGET,
                 run_id, workflow, action, payload, parent_run_id, status,
-                error = error_message, committed, queue, timestamp,
+                error = error_message, committed, connection, queue, timestamp,
                 "{message}"
             );
         } else {
             tracing::info!(
                 target: TARGET,
                 run_id, workflow, action, payload, parent_run_id, status,
-                error = error_message, committed, queue, timestamp,
+                error = error_message, committed, connection, queue, timestamp,
                 "{message}"
             );
         }
@@ -174,12 +176,13 @@ pub async fn log_action_cancelled(event: Event<ActionCancelled>, config: Section
     }
 }
 
-/// Logs `ActionQueued`, with its queue.
+/// Logs `ActionQueued`, with its connection and queue.
 #[listener]
 pub async fn log_action_queued(event: Event<ActionQueued>, config: Section<CerebraConfig>) {
     if config.log {
         Line {
-            queue: event.queue,
+            connection: event.connection.as_deref(),
+            queue: event.queue.as_deref(),
             ..action_line!(event, ActionQueued)
         }
         .write(false);

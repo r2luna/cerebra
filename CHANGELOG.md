@@ -6,6 +6,38 @@ All notable changes to Cerebra are recorded here. The format follows
 
 ## [Unreleased]
 
+### v2, batch 1: runtime and queues (ADR 0008)
+
+#### Added
+
+- **Queued actions take the rest of Laravel's job options:** `connection`, `retry_for`,
+  `max_errors`, and debouncing with `debounce_for`, `max_wait` and `debounce_id`, an ID read
+  from the payload that Laravel stores only as a keyed digest (HMAC with `APP_KEY`). An ID that
+  shows a masked value is refused, and a dispatch to a `sync` connection doesn't claim the ID
+  of a waiting job.
+- `delay` takes a time (`Timestamp`, `ZonedDateTime`) as well as a span; a durable workflow
+  sleeps until it.
+- **`<action>::dispatch_with(payload, |dispatch| ..)`** overrides one dispatch's connection,
+  queue and delay (`cerebra::DispatchOptions`), after validation and `run_if`. A connection or
+  queue holding a sensitive value of the payload is refused.
+- **`ActionQueued::connection`**, and `QueuedInfo::connection` in the registry.
+- **Durable runs record their step list** in `cerebra:processing`. In a debug build, a replay
+  whose `steps()` gives another list fails with an error naming the first step that differs; a
+  release build logs it as a warning.
+
+#### Changed
+
+- **A queued action's job is `<action>::Job`, defined in the companion module**, instead of a
+  `<PascalName>Job` next to the function, which could clash with a user type. Its default job
+  name is now `<module>::<action>::Job`: jobs queued without `name = ".."` before the upgrade
+  are orphaned, as for any moved job.
+- **`ActionQueued::queue` is an `Option<String>`**, since a dispatch can override it.
+- **`workflow:retry` announces a second failure:** the step that emits `WorkflowError` is
+  renamed `cerebra:failure` and recorded as failed, so a retry deletes it with the failed step
+  and a new failure emits `WorkflowError` again, also for runs that failed before the rename.
+- `tries` and `max_errors` on a queued action are checked by Cerebra (a whole number of at
+  least 1), so the error points at the value.
+
 ### 0.1.0
 
 The first release: Brain's model, ported to Laravel Rust 0.1.4.

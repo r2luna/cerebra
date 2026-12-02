@@ -132,12 +132,14 @@ fn main() {}
 | `$workflow->uuid` | `cerebra::current_run()` inside the run: its `run_id` |
 | `MyAction::run($payload)` | `my_action::run(&mut payload).await` |
 | `MyAction::dispatch($payload)` | `my_action::dispatch(payload).await`, for a `queued` action |
+| `MyAction::dispatch($payload)->onConnection('redis')->onQueue('x')->delay(..)` | `my_action::dispatch_with(payload, \|d\| d.on_connection("redis").on_queue("x").delay(..)).await` |
 | `MyTask::dispatchSync(...)` (deprecated) | `my_action::run(&mut payload).await` |
 | `handle(): self` | the function's body; return `()`, `Flow` or a `Result` of them |
 | `protected function rules()` | `#[validate(..)]` on the payload's fields |
 | `protected function runIf(): bool` | `#[cerebra::action(run_if = predicate)]`, or `.run_if(..)` in `steps![..]` |
 | `protected function runIn()` | `#[cerebra::action(queued, delay = 10.minutes())]` |
 | `$tries`, `backoff()` | `tries = 3`, `backoff = [10.seconds()]` on the action |
+| `$connection`, `$maxExceptions`, `retryUntil()` | `connection = "redis"`, `max_errors = 3`, `retry_for = 1.hours()` on a `queued` action (ADR 0008) |
 | `$this->cancelWorkflow()` | `return Ok(Flow::Cancel)` |
 | `$this->cancelProcess()` (deprecated) | `return Ok(Flow::Cancel)` |
 | `Action::getSensitiveKeys()` | `Payload::sensitive_keys()` |
@@ -225,6 +227,9 @@ fn main() {}
 - **Queuing a whole workflow is opt-in** (`#[cerebra::workflow(queued)]`), since its payload
   must then serialize.
 - **Queued payloads are encrypted**, and the error a failed job stores is redacted.
+- **The job is `my_action::Job`**, inside the action's companion module (ADR 0008).
+- **Debouncing is Laravel Rust's own** (`debounce_for`, `max_wait`, `debounce_id`), which
+  Laravel's PHP jobs don't have.
 
 ### Durable workflows replace chains (ADR 0005)
 
@@ -236,6 +241,8 @@ fn main() {}
   `ActionProcessing` and `ActionProcessed` on the next try.
 - **Run data isn't purged by default**: payloads are encrypted, and a purged failed run can't
   be retried.
+- **`steps()` must be the same list on every replay.** A debug build fails a replay whose list
+  changed, naming the first step that differs (ADR 0008).
 
 ### Sensitive data (ADR 0002)
 

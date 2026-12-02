@@ -68,6 +68,7 @@ pub struct ComingFromBrainDoctests;
 
 mod config;
 mod console;
+mod dispatch;
 mod durable;
 mod error;
 pub mod events;
@@ -86,6 +87,7 @@ mod workflow;
 
 pub use cerebra_macros::{Payload, action, query, workflow};
 pub use config::CerebraConfig;
+pub use dispatch::DispatchOptions;
 pub use error::Error;
 pub use flow::{Flow, IntoFlow};
 pub use laravel::queue::JobId;
@@ -138,7 +140,7 @@ pub mod __private {
         crate::runner::run_action(step, payload).await
     }
 
-    pub use crate::run::{defer, fallback_queue, origin};
+    pub use crate::run::{defer, origin};
     pub use laravel::queue::JobId;
 
     /// Queue one action on its own.
@@ -162,10 +164,56 @@ pub mod __private {
     pub async fn queued<P: crate::Payload>(
         action: &'static str,
         payload: &P,
-        queue: Option<&'static str>,
+        options: &crate::DispatchOptions,
     ) -> laravel::Result<()> {
-        crate::runner::queued(action, payload, queue).await
+        crate::runner::queued(action, payload, options).await
     }
+
+    /// A queued action's dispatch options, from its attribute: `connection`, its own `queue`
+    /// or else the running workflow's, and `delay`.
+    pub fn dispatch_defaults(
+        connection: Option<&'static str>,
+        queue: Option<&'static str>,
+        delay: Option<Delay>,
+    ) -> crate::DispatchOptions {
+        crate::DispatchOptions::defaults(connection, queue.or_else(crate::run::fallback_queue), delay)
+    }
+
+    /// Refuse a dispatch whose connection or queue holds a sensitive value of the payload, or
+    /// of the run, before `ActionQueued` or Laravel sees it.
+    ///
+    /// # Errors
+    ///
+    /// A fixed message that quotes neither route.
+    pub fn check_route<P: crate::Payload>(payload: &P, options: &crate::DispatchOptions) -> laravel::Result<()> {
+        let mut secrets = crate::run::seen();
+        secrets.merge(&payload.__secrets());
+        options.checked(&secrets)
+    }
+
+    /// Hand a queued action's job to Laravel's queue.
+    pub fn send<J: laravel::queue::Job>(
+        job: J,
+        options: crate::DispatchOptions,
+    ) -> crate::BoxFuture<'static, laravel::Result<JobId>> {
+        crate::dispatch::send(job, options)
+    }
+
+    /// A debounced job's ID for this dispatch: a keyed digest of `id(payload)`, or a unique ID
+    /// for an inline dispatch (ADR 0008 D1).
+    ///
+    /// # Errors
+    ///
+    /// The ID shows a masked sensitive value, or the application key is missing.
+    pub fn debounce_key<P: crate::Payload, T: ToString>(
+        payload: &P,
+        options: &crate::DispatchOptions,
+        id: impl FnOnce(&P) -> T,
+    ) -> laravel::Result<String> {
+        crate::dispatch::debounce_key(options, &id(payload).to_string())
+    }
+
+    pub use crate::dispatch::Delay;
 
     /// Run a queued action in a worker.
     ///
@@ -195,7 +243,7 @@ pub mod __private {
         crate::runner::dispatch_workflow::<W, F, Sent>(payload, send).await
     }
 
-    pub use crate::durable::{FAILED, FINISHED, STARTED};
+    pub use crate::durable::{ANNOUNCED, FAILED, FAILED_V1, FINISHED, STARTED};
     pub use crate::runnable::{Decodable, NotDecodable, Probe, Sender};
 
     /// The runner of workflow `W`, for `cerebra:run`.
