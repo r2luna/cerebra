@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/cerebra", "crates/cerebra-macros", "examples/demo-app"]
+members = ["crates/cerebra", "crates/cerebra-macros", "examples/demo-app", "tools/crap"]
 # A full-stack app with its own workspace (Inertia, npm): built and tested on its own.
-exclude = ["examples/cerebra-todo"]
+exclude = ["examples/cerebra-todo", "fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -31,18 +31,28 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }
 trybuild = "1"
+# Property tests of the security and data guarantees (ADR 0012).
+proptest = "1"
 base64 = "0.22"
 toml = "1"
 uuid = { version = "1", features = ["v7", "serde"] }
+# Redaction: one matcher for every secret, and Unicode forms (ADR 0012 D8); already in
+# Laravel Rust's tree.
+aho-corasick = "1"
+unicode-normalization = "0.1"
 # Keyed digests of debounce IDs (ADR 0008 D1); the versions Laravel Rust already uses.
 hmac = "0.13"
 sha2 = "0.11"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# `cargo fuzz` builds with `--cfg fuzzing`, which exposes `cerebra::__fuzz` (ADR 0012 D2).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+# With `clippy.toml`'s thresholds; `too_many_lines` is pedantic already (ADR 0012 D11).
+cognitive_complexity = "warn"
 dbg_macro = "deny"
 print_stdout = "deny"
 print_stderr = "deny"

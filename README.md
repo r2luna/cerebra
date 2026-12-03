@@ -745,7 +745,14 @@ These are recorded, with their reasons, in [`docs/adr/`](docs/adr):
   - a `SensitiveString` passed as a route parameter or a query binding uses its real value:
     Laravel's `Validate` only accepts it through `#[derive(Newtype)]`, which generates both
     (ADR 0009 D4);
-  - a short secret, such as a `Sensitive<u8>`, redacts every occurrence of it in a message;
+  - a short secret, such as a `Sensitive<u8>`, redacts every occurrence of it in a message,
+    in any case;
+  - a message whose payload has more than 10,000 secrets is withheld rather than redacted
+    (ADR 0012 D8);
+  - a stored envelope isn't bound to its field: someone who can write the jobs or workflow
+    tables can move one to another sensitive field (ADR 0012 D6);
+  - Rust's default panic hook prints a panic's message to stderr before Cerebra catches it:
+    set your own hook if stderr reaches shared logs (ADR 0012 D7);
   - the key `$cerebra_sensitive` is reserved in stored payloads (ADR 0002).
 - **Queued actions:** a queued procedure's job is still `<Procedure>Job`, next to the procedure;
   rotating `APP_KEY` changes debounce IDs; to keep a `sync` dispatch from discarding waiting

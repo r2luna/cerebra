@@ -57,8 +57,24 @@ cargo test --workspace --doc
 Check coverage, which must stay at 100% of lines:
 
 ```shell
-cargo llvm-cov nextest --workspace --fail-under-lines 100 --ignore-filename-regex 'cerebra-macros/src/lib\.rs|examples/'
+cargo llvm-cov nextest --workspace --lcov --output-path lcov.info --fail-under-lines 100 \
+  --ignore-filename-regex 'cerebra-macros/src/lib\.rs|examples/|tools/'
 ```
+
+Then the CRAP gate, on that `lcov.info`: no function of `crates/` may score over 30
+([docs/crap.md](docs/crap.md)). Split a function that does, rather than raising the threshold:
+
+```shell
+cargo run -q -p cerebra-crap -- --fail
+```
+
+Check the dependencies (advisories, licenses, bans, sources; `deny.toml`):
+
+```shell
+cargo deny check
+```
+
+The fuzz targets need nightly: see [fuzz/README.md](fuzz/README.md).
 
 Build the documentation as docs.rs does:
 

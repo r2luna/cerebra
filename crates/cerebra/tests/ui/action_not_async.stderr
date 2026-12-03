@@ -1,4 +1,4 @@
-error: an action is an `async fn`
+error: an action is an `async fn`: write `pub async fn charge(payload: &mut YourPayload)`, even when it doesn't await, and allow `clippy::unused_async` on it if Clippy objects
  --> tests/ui/action_not_async.rs:6:5
   |
 6 | pub fn charge(_payload: &mut Order) {}

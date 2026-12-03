@@ -1,0 +1,42 @@
+# Cerebra
+
+> Cerebra organizes the business logic of a Laravel Rust (0.1.4) application into procedures, actions and queries: typed payloads, steps that run in one database transaction, lifecycle events, typed sensitive data that is redacted in logs and encrypted at rest, queued actions, and durable procedures that run on Laravel Rust's durable workflows. It is the Rust port of the PHP Laravel package Brain; Brain's workflows are Cerebra's procedures, and "workflow" means only Laravel Rust's durable workflow.
+
+The workspace has two crates: `cerebra` (runtime, provider, console commands) and `cerebra-macros` (re-exported as `#[cerebra::action]`, `#[cerebra::procedure]`, `#[cerebra::query]` and `#[derive(cerebra::Payload)]`). Nothing is published yet. In a running app, `laravel cerebra:show --json` prints the registry of procedures, actions and queries (`"schema": "cerebra.registry/1"`), and `laravel cerebra:install` gives the app's agents the skill below in `.agents/skills/cerebra/`.
+
+## Docs
+
+- [README](README.md): the full usage guide: installation, payloads, actions, procedures, queries, queues, durable procedures, sensitive data, events, configuration, console commands, testing, known limitations
+- [API reference for agents](docs/ai/reference.md): one-file cheat sheet of the public API, events, `CEREBRA_*` variables, commands and file layout
+- [Cerebra skill](crates/cerebra/skills/cerebra/SKILL.md): how to build procedures, actions and queries, with a table of compile errors and fixes
+- [Macro reference](crates/cerebra/skills/cerebra/references/macros.md): every option of every Cerebra macro, with types, defaults and constraints
+- [Coming from Brain](docs/coming-from-brain.md): maps every Brain concept, API, event, setting and command to Cerebra
+
+## Design decisions
+
+- [ADR 0001: design](docs/adr/0001-design.md): what Laravel Rust 0.1.4 allows and how the macros work within it
+- [ADR 0002: sensitive data](docs/adr/0002-sensitive.md): `SensitiveString`, `Sensitive<T>`, redaction, encrypted `Stored<T>`
+- [ADR 0003: core runtime](docs/adr/0003-core-runtime.md): validation, cancel, transactions, events, run context, `Inject<T>`
+- [ADR 0004: queues](docs/adr/0004-queues.md): queued actions, `Procedure::dispatch`, their events
+- [ADR 0005: durable procedures](docs/adr/0005-durable.md): the `<Name>Workflow` adapter, step names, replay, idempotency keys
+- [ADR 0006: config and provider](docs/adr/0006-config-provider.md): `CerebraConfig`, log listeners, `422` rendering
+- [ADR 0007: console](docs/adr/0007-console.md): generators, `cerebra:show`, `cerebra:run`
+- [ADR 0008: v2 runtime](docs/adr/0008-v2-runtime.md): job options, `dispatch_with`, `<action>::Job`, step-list check
+- [ADR 0009: v2 console and sensitive data](docs/adr/0009-v2-console-sensitive.md): show groups, module scanner, model picker, nested secrets
+- [ADR 0010: v2 durable and payloads](docs/adr/0010-v2-durable-payloads.md): flattened nested runs, `fatal`/`retry_after`, `payloads = [..]`, `JobFailure`
+- [ADR 0011: procedures](docs/adr/0011-rename-procedure.md): why Cerebra's workflows are called procedures
+- [ADR 0012: security, quality and AI](docs/adr/0012-security-quality-ai.md): the audit's fixes, property and fuzz tests, `cerebra:show --json`, `cerebra:install`, the CRAP gate
+
+## Examples
+
+- [demo-app](examples/demo-app): a Laravel Rust app using every Cerebra feature, with tests (procedures, a shared action, a queued action, a durable procedure, a query)
+- [Cerebra To-do](examples/cerebra-todo/README.md): a React and Inertia app showing procedures, queued jobs and durable retries in a live timeline
+
+## Optional
+
+- [CONTRIBUTING](CONTRIBUTING.md): development process, verification commands and release rules
+- [AGENTS](AGENTS.md): the repository's rules for coding agents, and the exact gates to run
+- [The CRAP gate](docs/crap.md): the complexity × coverage gate and how to read it
+- [PLAN](PLAN.md): scope and phases
+- [CHANGELOG](CHANGELOG.md): changes by version
+- [Laravel Rust docs](https://laravel.com/rust/docs/workflows.md): the framework's own guides (workflows, queues, events, testing)

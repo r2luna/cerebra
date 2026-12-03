@@ -13,51 +13,14 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
     // Every field is checked, in structs and in every enum variant: a marked field must have a
     // redacting type (ADR 0002 D2). Each sensitive field is also collected explicitly, so a
     // `#[serde(skip_serializing)]` on it can't hide its value from message redaction.
-    let mut keys = Vec::new();
     let mut bounds = Vec::new();
-    let mut includes = Vec::new();
-    match &input.data {
-        Data::Struct(data) => {
-            for (index, field) in data.fields.iter().enumerate() {
-                let member = member(field, index);
-                if let Some(sensitive) = sensitive(field, &mut bounds)? {
-                    keys.push(name(field, index));
-                    includes.push(quote_spanned!(sensitive=> __cerebra_secrets.include(&self.#member);));
-                } else {
-                    includes.push(nested(&quote!(&self.#member)));
-                }
-            }
-        }
-        Data::Enum(data) => {
-            for variant in &data.variants {
-                let mut bindings = Vec::new();
-                let mut collected = Vec::new();
-                for (index, field) in variant.fields.iter().enumerate() {
-                    let binding = format_ident!("__cerebra_{index}");
-                    if let Some(sensitive) = sensitive(field, &mut bounds)? {
-                        keys.push(format!("{}.{}", variant.ident, name(field, index)));
-                        collected.push(quote_spanned!(sensitive=> __cerebra_secrets.include(#binding);));
-                    } else {
-                        collected.push(nested(&quote!(#binding)));
-                    }
-                    bindings.push((member(field, index), binding));
-                }
-                if collected.is_empty() {
-                    continue;
-                }
-                let variant_ident = &variant.ident;
-                let (members, bound): (Vec<_>, Vec<_>) = bindings.into_iter().unzip();
-                includes.push(quote! {
-                    if let Self::#variant_ident { #(#members: #bound,)* .. } = self {
-                        #(#collected)*
-                    }
-                });
-            }
-        }
+    let (keys, includes) = match &input.data {
+        Data::Struct(data) => struct_fields(&data.fields, &mut bounds)?,
+        Data::Enum(data) => enum_fields(data, &mut bounds)?,
         Data::Union(data) => {
             return Err(syn::Error::new_spanned(data.union_token, "a payload can't be a union"));
         }
-    }
+    };
 
     let schema = crate::schema::fields(&input, &keys)?;
     let accessors = accessors(&input)?;
@@ -123,6 +86,54 @@ pub(crate) fn expand(item: TokenStream) -> syn::Result<TokenStream> {
             }
         }
     })
+}
+
+/// A struct's sensitive keys, and the statements that collect each field's secrets.
+fn struct_fields(fields: &syn::Fields, bounds: &mut Vec<TokenStream>) -> syn::Result<(Vec<String>, Vec<TokenStream>)> {
+    let mut keys = Vec::new();
+    let mut includes = Vec::new();
+    for (index, field) in fields.iter().enumerate() {
+        let member = member(field, index);
+        if let Some(sensitive) = sensitive(field, bounds)? {
+            keys.push(name(field, index));
+            includes.push(quote_spanned!(sensitive=> __cerebra_secrets.include(&self.#member);));
+        } else {
+            includes.push(nested(&quote!(&self.#member)));
+        }
+    }
+    Ok((keys, includes))
+}
+
+/// An enum's sensitive keys (`Variant.field`), and a statement per variant that collects its
+/// fields' secrets.
+fn enum_fields(data: &syn::DataEnum, bounds: &mut Vec<TokenStream>) -> syn::Result<(Vec<String>, Vec<TokenStream>)> {
+    let mut keys = Vec::new();
+    let mut includes = Vec::new();
+    for variant in &data.variants {
+        let mut bindings = Vec::new();
+        let mut collected = Vec::new();
+        for (index, field) in variant.fields.iter().enumerate() {
+            let binding = format_ident!("__cerebra_{index}");
+            if let Some(sensitive) = sensitive(field, bounds)? {
+                keys.push(format!("{}.{}", variant.ident, name(field, index)));
+                collected.push(quote_spanned!(sensitive=> __cerebra_secrets.include(#binding);));
+            } else {
+                collected.push(nested(&quote!(#binding)));
+            }
+            bindings.push((member(field, index), binding));
+        }
+        if collected.is_empty() {
+            continue;
+        }
+        let variant_ident = &variant.ident;
+        let (members, bound): (Vec<_>, Vec<_>) = bindings.into_iter().unzip();
+        includes.push(quote! {
+            if let Self::#variant_ident { #(#members: #bound,)* .. } = self {
+                #(#collected)*
+            }
+        });
+    }
+    Ok((keys, includes))
 }
 
 /// Collect the secrets of a field whose type collects its own explicitly: a payload that

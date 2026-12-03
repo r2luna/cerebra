@@ -498,6 +498,26 @@ input::placeholder {
     top: 12px;
     left: -18px;
 }
+.timeline > li:has(> .step-line .state-running)::before {
+    border-color: #3685ba;
+}
+.timeline > li:has(> .step-line .state-done)::before {
+    border-color: var(--green);
+    background: #a7d7ba;
+}
+.timeline > li:has(> .step-line .state-skipped)::before {
+    border-color: #879196;
+}
+.timeline > li:has(> .step-line .state-cancelled)::before {
+    border-color: #bd8540;
+}
+.timeline > li:has(> .step-line :is(.state-queued, .state-sleeping))::before {
+    border-color: #9271bf;
+}
+.timeline > li:has(> .step-line .state-failed)::before {
+    border-color: #bc4741;
+    background: #f3b0a9;
+}
 .step-line,
 .step-meta {
     display: flex;

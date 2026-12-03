@@ -386,6 +386,7 @@ dependencies = [
 name = "cerebra"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "cerebra-macros",
  "hmac",
  "inventory",
@@ -397,6 +398,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "unicode-normalization",
  "uuid",
 ]
 

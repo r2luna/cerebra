@@ -174,6 +174,10 @@ fn event_name(line: &Logged) -> &str {
     line.message.rsplit("Event: ").next().unwrap_or_default()
 }
 
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "one assertion per case: each `assert!` expands to a branch"
+)]
 #[laravel::test(app = logging)]
 async fn lifecycle_events_are_logged_only_when_enabled(_app: Application) -> laravel::Result<()> {
     let capture = Capture::default();

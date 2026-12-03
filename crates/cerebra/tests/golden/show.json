@@ -1,0 +1,305 @@
+{
+  "schema": "cerebra.registry/1",
+  "procedures": [
+    {
+      "name": "Checkout",
+      "path": "console.checkout",
+      "module": "console::billing::procedures",
+      "payload": "console::billing::payload::Order",
+      "sensitive": [
+        "card"
+      ],
+      "fields": [
+        {
+          "name": "email",
+          "type": "String",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "card",
+          "type": "SensitiveString",
+          "sensitive": true,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "total",
+          "type": "u32",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        }
+      ],
+      "steps": [
+        {
+          "name": "console::billing::actions::charge_card",
+          "kind": "action",
+          "conditional": true
+        },
+        {
+          "name": "console::billing::actions::notify",
+          "kind": "queued",
+          "conditional": false
+        },
+        {
+          "name": "console::billing::procedures::Receipt",
+          "kind": "procedure",
+          "conditional": false
+        }
+      ],
+      "durable": true,
+      "queued": false,
+      "job": null,
+      "queue": null
+    },
+    {
+      "name": "Batch",
+      "path": "console::billing::procedures::Batch",
+      "module": "console::billing::procedures",
+      "payload": "console::billing::payload::Order",
+      "sensitive": [
+        "card"
+      ],
+      "fields": [
+        {
+          "name": "email",
+          "type": "String",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "card",
+          "type": "SensitiveString",
+          "sensitive": true,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "total",
+          "type": "u32",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        }
+      ],
+      "steps": [
+        {
+          "name": "console::billing::actions::notify",
+          "kind": "queued",
+          "conditional": false
+        }
+      ],
+      "durable": false,
+      "queued": true,
+      "job": "console::billing::procedures::BatchJob",
+      "queue": null
+    },
+    {
+      "name": "Receipt",
+      "path": "console::billing::procedures::Receipt",
+      "module": "console::billing::procedures",
+      "payload": "console::billing::payload::Order",
+      "sensitive": [
+        "card"
+      ],
+      "fields": [
+        {
+          "name": "email",
+          "type": "String",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "card",
+          "type": "SensitiveString",
+          "sensitive": true,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "total",
+          "type": "u32",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        }
+      ],
+      "steps": [
+        {
+          "name": "console::billing::actions::notify",
+          "kind": "queued",
+          "conditional": false
+        }
+      ],
+      "durable": false,
+      "queued": false,
+      "job": null,
+      "queue": null
+    }
+  ],
+  "actions": [
+    {
+      "name": "audit",
+      "path": "console::audit",
+      "payload": "console::billing::payload::Order",
+      "sensitive": [
+        "card"
+      ],
+      "fields": [
+        {
+          "name": "email",
+          "type": "String",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "card",
+          "type": "SensitiveString",
+          "sensitive": true,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "total",
+          "type": "u32",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        }
+      ],
+      "conditional": false,
+      "queued": null,
+      "services": []
+    },
+    {
+      "name": "charge_card",
+      "path": "console::billing::actions::charge_card",
+      "payload": "console::billing::payload::Order",
+      "sensitive": [
+        "card"
+      ],
+      "fields": [
+        {
+          "name": "email",
+          "type": "String",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "card",
+          "type": "SensitiveString",
+          "sensitive": true,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "total",
+          "type": "u32",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        }
+      ],
+      "conditional": true,
+      "queued": null,
+      "services": []
+    },
+    {
+      "name": "notify",
+      "path": "console::billing::actions::notify",
+      "payload": "console::billing::payload::Order",
+      "sensitive": [
+        "card"
+      ],
+      "fields": [
+        {
+          "name": "email",
+          "type": "String",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "card",
+          "type": "SensitiveString",
+          "sensitive": true,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "total",
+          "type": "u32",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        }
+      ],
+      "conditional": false,
+      "queued": {
+        "job": "console::billing::actions::notify::Job",
+        "connection": null,
+        "queue": null
+      },
+      "services": []
+    },
+    {
+      "name": "partial_refund",
+      "path": "console::billing::actions::refunds::partial_refund",
+      "payload": "console::billing::payload::Order",
+      "sensitive": [
+        "card"
+      ],
+      "fields": [
+        {
+          "name": "email",
+          "type": "String",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "card",
+          "type": "SensitiveString",
+          "sensitive": true,
+          "optional": false,
+          "model": null
+        },
+        {
+          "name": "total",
+          "type": "u32",
+          "sensitive": false,
+          "optional": false,
+          "model": null
+        }
+      ],
+      "conditional": false,
+      "queued": null,
+      "services": []
+    }
+  ],
+  "queries": [
+    {
+      "name": "revenue",
+      "path": "console::billing::queries::revenue",
+      "arguments": [],
+      "output": "u32"
+    },
+    {
+      "name": "find_customers",
+      "path": "console::crm::queries::find_customers",
+      "arguments": [
+        {
+          "name": "name",
+          "type": "& str"
+        }
+      ],
+      "output": "Vec < String >"
+    }
+  ]
+}

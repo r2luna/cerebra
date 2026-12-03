@@ -1,0 +1,11 @@
+# Redaction builds a matcher for every message it scans, and the property tests build
+# thousands (ADR 0012 D8): these dependencies are optimized in debug builds too. Here rather
+# than in Cargo.toml, whose profiles trybuild copies and can't read per-package opt-levels from.
+[profile.dev.package.aho-corasick]
+opt-level = 3
+
+[profile.dev.package.unicode-normalization]
+opt-level = 3
+
+[profile.dev.package.proptest]
+opt-level = 3

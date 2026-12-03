@@ -6,6 +6,48 @@ All notable changes to Cerebra are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security, data quality and AI tooling (ADR 0012)
+
+#### Security
+
+- **Envelopes are only opened when Cerebra restores what it stored** (audit H1): a
+  `$cerebra_sensitive` envelope in any other input, such as an HTTP body or `cerebra:run`, is
+  refused and never decrypted, so the server can't be used to read or replay a ciphertext
+  taken from a jobs or workflow table.
+- **Restoring is strict** (L3): a plain value where a stored secret's envelope belongs is
+  refused, and a job row's `step_key` is never read back.
+- **Panics are errors** (M1): a panic in a step, a queued action, a dispatched procedure or a
+  `failed` hook is caught, announced as `ActionError` and redacted, instead of reaching
+  `failed_jobs` as it was. A sync `run` returns it as an error.
+- **Redaction** (M2, M3, L1, L4) finds each secret as `{:?}` and JSON quote it, in other Unicode
+  forms and in any case, and numbers widened, in exponent form and in hex. It hides every byte
+  overlapping secrets cover, one marker per run, and never rescans its own markers, so it is
+  idempotent. It uses one matcher per message set, and withholds the message past fixed caps
+  (fail closed) instead of taking seconds.
+- The field names of a `422` are redacted too (L2).
+- Debounce digests use an HKDF subkey of `APP_KEY`; `SensitiveString::ct_eq` compares in
+  constant time; `cerebra:run`'s history is written owner-only (0600) and atomically.
+
+#### Added
+
+- `cerebra:show --json`: the registry as JSON, `"schema": "cerebra.registry/1"`.
+- `cerebra:install`: installs Cerebra's skill for coding agents in `.agents/skills/cerebra/` and
+  a section of `AGENTS.md`.
+- The `cerebra` skill, `llms.txt`, and `docs/ai/reference.md`.
+- Property tests, data-quality tests, a cross-sink leak sweep, fuzz targets (`fuzz/`),
+  `cargo deny`, and the CRAP gate (`tools/crap`, docs/crap.md) in CI.
+
+#### Fixed
+
+- The generators' module scanner read a leading shebang line (`#!...`) as code: a `/*` or a
+  `"` in it hid every module after it (found by fuzzing).
+
+#### Changed
+
+- Adjacent secrets in a message are now one `[redacted]`, not two.
+- `cerebra:run` asks again for a yes/no answer it can't read, instead of taking it as `false`.
+- Compile errors of the macros say what to write.
+
 ### Workflows are now procedures (ADR 0011)
 
 #### Changed

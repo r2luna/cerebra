@@ -55,6 +55,24 @@ thread_local! {
     /// Why Cerebra's own deserializer last refused a sensitive value: a fixed, known-safe text,
     /// which `Stored` may report instead of an error whose text it can't trust.
     static REFUSED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+
+    /// How many `Stored` values are being restored on this thread: envelopes are opened only
+    /// then (ADR 0012 D6). Deserializing is synchronous, so the scope can't leak across tasks.
+    static TRUSTED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Run `work` as the restoring of a stored payload, from trusted storage: its envelopes are
+/// opened, and a plain value in place of one is refused.
+fn trusted<R>(work: impl FnOnce() -> R) -> R {
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            TRUSTED.set(TRUSTED.get().saturating_sub(1));
+        }
+    }
+    TRUSTED.set(TRUSTED.get().saturating_add(1));
+    let _leave = Leave;
+    work()
 }
 
 /// Refuse a sensitive value for `reason`, a fixed text that never contains the value.
@@ -89,6 +107,9 @@ fn received(expected: Token) -> bool {
 /// it with [`expose`](Self::expose). In a [`Stored`] payload it is encrypted with the
 /// application's key.
 ///
+/// Its `PartialEq` compares the real values with `==`, which isn't constant-time: compare a
+/// secret against user input with [`ct_eq`](Self::ct_eq).
+///
 /// `laravel::Newtype` also makes it usable as a route parameter and as a query binding, and
 /// both use the **real value** (ADR 0002, "Known limitations"): don't pass it to `route!` or
 /// bind it in `db::query!` unless that's what you mean.
@@ -121,6 +142,26 @@ impl SensitiveString {
     #[must_use]
     pub fn into_inner(self) -> String {
         self.0
+    }
+
+    /// Whether the value equals `other`, in time that depends on their lengths only, not on
+    /// where they first differ: compare a token or a code with this, not `==`, whose time
+    /// tells an attacker how many leading bytes were right (audit I3). The length itself isn't
+    /// hidden.
+    ///
+    /// ```
+    /// let token = cerebra::SensitiveString::new("synthetic-token");
+    /// assert!(token.ct_eq("synthetic-token"));
+    /// assert!(!token.ct_eq("synthetic-tokeN"));
+    /// ```
+    #[must_use]
+    pub fn ct_eq(&self, other: &str) -> bool {
+        let (value, other) = (self.0.as_bytes(), other.as_bytes());
+        let difference = value
+            .iter()
+            .zip(other)
+            .fold(0_u8, |difference, (a, b)| difference | (a ^ b));
+        value.len() == other.len() && std::hint::black_box(difference) == 0
     }
 }
 
@@ -264,14 +305,30 @@ fn deserialize_secret<'de, T: DeserializeOwned, D: Deserializer<'de>>(deserializ
     T::deserialize(plain).map_err(|_| refused("a sensitive value doesn't match its type".to_owned()))
 }
 
-/// The plain JSON of a sensitive value as received: an envelope is decrypted and its contents
-/// used verbatim (nested wrappers inside have envelopes of their own); `"[redacted]"` is
-/// refused; anything else is plain input, such as an HTTP body.
+/// The plain JSON of a sensitive value as received (ADR 0012 D6):
+///
+/// - while a [`Stored`] value is restored, from trusted storage, it must be an envelope, which
+///   is decrypted and its contents used verbatim (nested wrappers inside have envelopes of their
+///   own); a plain value in its place is refused, so a stored secret can't be swapped for a
+///   chosen one without the key;
+/// - anywhere else, such as an HTTP body, it is plain input, and an envelope is refused: the
+///   application never decrypts a ciphertext it is handed, so it can't be used to read or
+///   replay one taken from a jobs or workflow table;
+/// - `"[redacted]"` is refused everywhere.
 fn restored(value: Value) -> Result<Value, String> {
+    let from_storage = TRUSTED.get() > 0;
     match value {
-        Value::Object(map) if map.contains_key(ENVELOPE) => opened(&map),
+        Value::Object(map) if map.contains_key(ENVELOPE) && from_storage => opened(&map),
+        Value::Object(map) if map.contains_key(ENVELOPE) => Err(format!(
+            "`{ENVELOPE}` is reserved: a sensitive value's envelope is only opened when Cerebra restores \
+             a payload it stored (`cerebra::Stored`), never from input"
+        )),
         Value::String(text) if text == REDACTED => Err(
             "a redacted sensitive value can't be restored: serialize the payload through `cerebra::Stored`".to_owned(),
+        ),
+        _ if from_storage => Err(
+            "a stored sensitive value isn't an envelope: it was changed outside Cerebra, so it isn't restored"
+                .to_owned(),
         ),
         plain => Ok(plain),
     }
@@ -359,7 +416,7 @@ impl<T: Serialize> Serialize for StoredInner<'_, T> {
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Stored<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         REFUSED.set(None);
-        T::deserialize(deserializer)
+        trusted(|| T::deserialize(deserializer))
             .map(Self)
             .map_err(|_| D::Error::custom(unrestorable(std::any::type_name::<T>())))
     }

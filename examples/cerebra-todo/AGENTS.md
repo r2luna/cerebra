@@ -45,3 +45,17 @@ Load the relevant skill under `.agents/skills/` when working on these areas:
 - `queues-and-workflows` — Queued jobs, durable workflows, events, listeners, and scheduled tasks.
 - `testing-laravel-rust-apps` — Writing feature tests, database/factory/seeder setup, faking subsystems, and testing jobs and scheduled code directly.
 - `inertia-frontend` — Building Inertia v3 + React + TypeScript pages, forms, shared props, and Vite Plus assets.
+
+<!-- cerebra:start -->
+## Cerebra
+
+This application writes its business logic with [Cerebra](https://docs.rs/cerebra): procedures,
+actions and queries. Load the `cerebra` skill (`.agents/skills/cerebra/SKILL.md`) before adding
+or changing one.
+
+- Map what exists: `cargo run -- cerebra:show -vv`, or `cerebra:show --json` for the machine-readable
+  registry (`"schema": "cerebra.registry/1"`).
+- Generate, don't hand-write, new items: `make:procedure`, `make:action`, `make:query`.
+- Secrets are `cerebra::SensitiveString` or `cerebra::Sensitive<T>`, never a plain `String`.
+- Run `cerebra:install` again after upgrading Cerebra to refresh the skill.
+<!-- cerebra:end -->

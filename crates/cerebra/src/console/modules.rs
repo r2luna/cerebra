@@ -48,8 +48,25 @@ pub(crate) struct Scan {
     pub(crate) declared: Vec<Declared>,
 }
 
+/// `contents` with a leading shebang line (`#!` not followed by `[`, which starts an inner
+/// attribute) blanked out, at the same byte offsets: the scanner would read a `/*` or a `"` in
+/// it as the start of a comment or a string that never ends (found by the `modules` fuzz target).
+fn without_shebang(contents: &str) -> String {
+    let shebang = contents
+        .strip_prefix("#!")
+        .is_some_and(|rest| !rest.trim_start().starts_with('['));
+    let line = if shebang {
+        contents.find('\n').unwrap_or(contents.len())
+    } else {
+        0
+    };
+    format!("{}{}", " ".repeat(line), &contents[line..])
+}
+
 /// Read `contents`.
 pub(crate) fn scan(contents: &str) -> Scan {
+    let unshebanged = without_shebang(contents);
+    let contents = unshebanged.as_str();
     let chars: Vec<(usize, char)> = contents.char_indices().collect();
     let at = |index: usize| chars.get(index).map(|&(_, character)| character);
     let offset = |index: usize| chars.get(index).map_or(contents.len(), |&(offset, _)| offset);
@@ -503,6 +520,20 @@ mod tests {
         scan(contents).find(&scope, name).map(Option::<&How>::cloned)
     }
 
+    /// A shebang line is no comment and no string: what follows it is read (fuzz `modules`).
+    #[test]
+    fn a_shebang_line_is_skipped() {
+        let contents = "#!/*S?6633-&66\npub mod actions;\n";
+        assert!(matches!(scan(contents).find(&[], "actions"), Ok(Some(_))));
+        let inserted = scan("#!/*S?66\n").insert("#!/*S?66\n", &[], "u6");
+        assert!(matches!(scan(&inserted).find(&[], "u6"), Ok(Some(_))), "{inserted}");
+        // An inner attribute isn't a shebang.
+        let attribute = "#![allow(dead_code)]\npub mod actions;\n";
+        assert!(matches!(scan(attribute).find(&[], "actions"), Ok(Some(_))));
+        assert_eq!(without_shebang(attribute), attribute);
+        assert_eq!(without_shebang("#!/usr/bin/env run"), " ".repeat(18));
+    }
+
     #[test]
     fn declarations_are_found_by_scope() {
         let source = r##"
@@ -561,6 +592,10 @@ mod plain;
         }
     }
 
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "one assertion per case: each `assert!` expands to a branch"
+    )]
     #[test]
     fn attributes_that_aren_t_paths_are_ignored() {
         assert_eq!(path_attribute("derive(Debug)"), None);

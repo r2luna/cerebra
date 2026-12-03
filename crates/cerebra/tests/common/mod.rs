@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod arbitrary;
 pub mod database;
 pub mod directory;
 

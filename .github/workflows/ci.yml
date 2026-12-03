@@ -61,11 +61,16 @@ jobs:
       # tested in the other cerebra-macros modules (ADR 0003).
       - run: >-
           cargo llvm-cov nextest --workspace --lcov --output-path lcov.info --fail-under-lines 100
-          --ignore-filename-regex 'cerebra-macros/src/lib\.rs|examples/'
+          --ignore-filename-regex 'cerebra-macros/src/lib\.rs|examples/|tools/'
+      # The CRAP gate reads the same lcov file: the suite runs once (docs/crap.md).
+      - run: cargo run -q -p cerebra-crap -- --fail
+      - run: cargo run -q -p cerebra-crap -- --json > crap.json
       - uses: actions/upload-artifact@v4
         with:
           name: lcov
-          path: lcov.info
+          path: |
+            lcov.info
+            crap.json
 
   # End to end: the demo application builds, and its tests run Cerebra as an application
   # uses it (examples/demo-app).
@@ -114,3 +119,34 @@ jobs:
         with:
           tool: typos-cli
       - run: typos
+
+  # Supply chain: RustSec advisories, licenses, banned and duplicate crates, sources (deny.toml,
+  # ADR 0012 D5).
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses bans sources
+
+  # The fuzz targets build, and each runs for a few seconds (fuzz/README.md). Nightly only, so
+  # it doesn't block a merge.
+  fuzz:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - run: cargo +nightly fuzz build
+      - name: Run each target briefly
+        # The `envelope` target keeps its application in a static: no leak to report.
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          for target in envelope run_input modules generator_names; do
+            cargo +nightly fuzz run "$target" -- -max_total_time=20
+          done

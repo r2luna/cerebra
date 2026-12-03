@@ -497,6 +497,10 @@ async fn show_lists_fields_with_vv(app: Application) {
 }
 
 /// PrinterTest "filtering": by kind, by name (a procedure stays when a step matches), by domain.
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "one assertion per case: each `assert!` expands to a branch"
+)]
 #[laravel::test(app = with_domains)]
 async fn show_filters(app: Application) {
     let all = app.command("cerebra:show").await.output().to_owned();
@@ -538,4 +542,65 @@ async fn show_filters(app: Application) {
     let nothing = app.command("cerebra:show --filter=nothing-matches").await;
     nothing.assert_successful();
     assert_eq!(nothing.output().trim(), "");
+}
+
+// ------------------------------------------------------------------ cerebra:show --json
+
+/// `cerebra:show --json` prints the whole registry in its versioned schema (ADR 0012 D10),
+/// checked against `tests/golden/show.json`. After a deliberate change, regenerate it with
+/// `CEREBRA_BLESS=1 cargo test -p cerebra --test console show_json` and review the diff.
+#[laravel::test(app = app)]
+async fn show_json_prints_the_registry(app: Application) {
+    let result = app.command("cerebra:show --json --procedures --filter nothing").await;
+    result.assert_successful();
+    let printed: serde_json::Value = serde_json::from_str(result.output()).expect("JSON");
+    assert_eq!(printed["schema"], "cerebra.registry/1");
+    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/show.json");
+    let text = format!("{printed:#}\n");
+    if std::env::var_os("CEREBRA_BLESS").is_some() {
+        std::fs::create_dir_all(golden.parent().unwrap()).unwrap();
+        std::fs::write(&golden, &text).unwrap();
+    }
+    assert_eq!(
+        text,
+        std::fs::read_to_string(&golden).expect("the golden file"),
+        "regenerate with CEREBRA_BLESS=1"
+    );
+}
+
+// ------------------------------------------------------------------ cerebra:install
+
+/// `cerebra:install` writes the skill and a section of `AGENTS.md`, keeping what was there;
+/// a second run changes nothing.
+#[laravel::test(app = app)]
+async fn install_writes_the_skill_once(app: Application) {
+    write("AGENTS.md", "# Shop\n\nOur rules.\n");
+    let first = app.command("cerebra:install").await;
+    first.assert_successful();
+    let said = format!("{}{}", first.output(), first.error_output());
+    assert!(said.contains("Created .agents/skills/cerebra/SKILL.md"), "{said}");
+    assert!(said.contains("Updated AGENTS.md"), "{said}");
+    let skill = read(".agents/skills/cerebra/SKILL.md").unwrap();
+    assert!(skill.starts_with("---\nname: cerebra"), "{skill}");
+    assert!(read(".agents/skills/cerebra/references/macros.md").is_some());
+    let agents = read("AGENTS.md").unwrap();
+    assert!(
+        agents.starts_with("# Shop\n\nOur rules.\n\n<!-- cerebra:start -->"),
+        "{agents}"
+    );
+    let second = app.command("cerebra:install").await;
+    second.assert_successful();
+    let said = format!("{}{}", second.output(), second.error_output());
+    assert!(said.contains("AGENTS.md is up to date"), "{said}");
+    assert_eq!(read("AGENTS.md").unwrap(), agents);
+}
+
+/// A file in the way is reported, not a panic.
+#[laravel::test(app = app)]
+async fn install_reports_what_it_couldn_t_write(app: Application) {
+    write(".agents/skills", "a file where the directory goes");
+    app.command("cerebra:install")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Cerebra's skill wasn't installed");
 }

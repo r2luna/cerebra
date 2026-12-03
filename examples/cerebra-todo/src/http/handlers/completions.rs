@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use laravel::inertia::Inertia;
 use laravel::prelude::*;
 use laravel::workflow::{self, RunId};
@@ -28,8 +30,8 @@ pub async fn retry(Params(id): Params<RunId>, inertia: Inertia) -> laravel::Resu
         return Ok(inertia.back());
     }
 
-    // Laravel exposes retry as a command. It also clears Cerebra's failed follow-up marker.
-    let status = tokio::process::Command::new(std::env::current_exe()?)
+    // Laravel exposes retry as a command. Cerebra replays its journal to acknowledge follow-up failures.
+    let status = tokio::process::Command::new(command_executable()?)
         .args(["workflow:retry", &id.to_string()])
         .status()
         .await?;
@@ -42,4 +44,12 @@ pub async fn retry(Params(id): Params<RunId>, inertia: Inertia) -> laravel::Resu
         );
     }
     Ok(inertia.back())
+}
+
+fn command_executable() -> std::io::Result<PathBuf> {
+    // Cargo can replace the binary while the dev server is still running.
+    if cfg!(target_os = "linux") && std::path::Path::new("/proc/self/exe").is_file() {
+        return Ok(PathBuf::from("/proc/self/exe"));
+    }
+    std::env::current_exe()
 }

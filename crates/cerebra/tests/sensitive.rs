@@ -704,9 +704,10 @@ fn redacted_or_mistyped_values_fail_without_echoing_them() {
 fn encryption_needs_the_application() {
     let error = serde_json::to_string(&Stored(sign_up())).expect_err("no APP_KEY here");
     assert!(error.to_string().contains("needs the application"), "{error}");
-    let error = serde_json::from_value::<SensitiveString>(json!({ "$cerebra_sensitive": 1, "ciphertext": "x" }))
-        .expect_err("no APP_KEY here")
-        .to_string();
+    let error =
+        serde_json::from_value::<Stored<SensitiveString>>(json!({ "$cerebra_sensitive": 1, "ciphertext": "x" }))
+            .expect_err("no APP_KEY here")
+            .to_string();
     assert!(error.contains("needs the application"), "{error}");
 }
 
@@ -763,10 +764,15 @@ async fn a_tampered_or_malformed_envelope_fails(_app: Application) -> serde_json
         json!({ "$cerebra_sensitive": 1, "ciphertext": ciphertext, "extra": true }),
         json!({ "$cerebra_sensitive": 1, "ciphertext": 5 }),
     ] {
-        let error = serde_json::from_value::<SensitiveString>(envelope)
+        let error = serde_json::from_value::<Stored<SensitiveString>>(envelope.clone())
             .expect_err("malformed")
             .to_string();
         assert!(error.contains("isn't version 1"), "{error}");
+        // Outside `Stored`, an envelope isn't opened at all (ADR 0012 D6).
+        let error = serde_json::from_value::<SensitiveString>(envelope)
+            .expect_err("an envelope from input")
+            .to_string();
+        assert!(error.contains("is reserved"), "{error}");
     }
     Ok(())
 }
@@ -965,10 +971,12 @@ fn with_a_real_queue() -> Application {
     common::database::on_a_file(builder, "sensitive").create()
 }
 
-/// F4 legacy (Brain `314e947`) through the real worker: a job row whose payload holds plain
-/// values, as stored before encryption, is restored and handled by `queue:work`.
+/// Brain's F4 legacy case (`314e947`) restored plain values from a job row, as stored before
+/// encryption. Cerebra has always stored envelopes, so a plain secret in a job row was put
+/// there by someone without the key: the worker refuses it (strict restore, ADR 0012 D6), and
+/// the failure quotes neither value.
 #[laravel::test(app = with_a_real_queue)]
-async fn a_job_queued_before_encryption_still_runs(app: Application) -> laravel::Result<()> {
+async fn a_plain_secret_in_a_job_row_is_refused(app: Application) -> laravel::Result<()> {
     app.command("migrate").await.assert_successful();
     Welcome {
         payload: Stored(sign_up()),
@@ -988,8 +996,12 @@ async fn a_job_queued_before_encryption_still_runs(app: Application) -> laravel:
         .await?;
 
     app.command("queue:work --stop-when-empty").await.assert_successful();
-    assert_eq!(stored_rows("jobs").await?.len(), 0, "the job ran");
-    let failed = laravel::db::query!("SELECT id FROM failed_jobs").select().await?;
-    assert_eq!(failed.len(), 0, "and succeeded");
+    assert_eq!(stored_rows("jobs").await?.len(), 0, "the job was taken");
+    let failed = laravel::db::query!("SELECT error FROM failed_jobs")
+        .select_as::<String>()
+        .await?;
+    assert_eq!(failed.len(), 1, "and failed");
+    assert!(failed[0].contains("isn't an envelope"), "{}", failed[0]);
+    assert_hidden(&failed[0]);
     Ok(())
 }

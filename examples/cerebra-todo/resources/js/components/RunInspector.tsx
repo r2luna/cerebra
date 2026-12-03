@@ -1,6 +1,6 @@
 import { router } from '@inertiajs/react';
 import { useState } from 'react';
-import { clock, collectRuns, duration, runState, shortAction, workerStatus } from './run-data';
+import { clock, collectRuns, duration, runState, shortAction } from './run-data';
 import type { DurableStep, Plan, RecordedEvent, Run, State, Workers } from './run-data';
 
 export function Status({ state, label }: { state: State; label?: string }) {
@@ -90,7 +90,7 @@ export default function RunInspector({
                             )}
                         </div>
                     </div>
-                    {selected.durable?.wake_at && (
+                    {selected.durable?.status === 'waiting' && selected.durable.wake_at && (
                         <p className="wake-time">
                             Scheduled wake-up at <time>{clock(selected.durable.wake_at)}</time>
                         </p>
@@ -127,6 +127,8 @@ function Timeline({
     const procedureEvent = run.events.findLast((event) => !event.action);
     const failedRun = procedureEvent?.state === 'failed' ? procedureEvent : undefined;
     const followUps = durableSteps.findLast((step) => step.name === 'cerebra:follow-ups');
+    const acknowledged = run.durable?.status === 'completed';
+    const followUpState = run.durable ? runState(run) : 'failed';
 
     return (
         <>
@@ -156,10 +158,7 @@ function Timeline({
                     <li>
                         <div className="step-line">
                             <span>After-commit follow-up</span>
-                            <Status
-                                state={workerStatus(followUps.status)}
-                                label={followUps.status === 'completed' ? 'acknowledged' : undefined}
-                            />
+                            <Status state={followUpState} label={acknowledged ? 'acknowledged' : undefined} />
                         </div>
                     </li>
                 )}
@@ -168,8 +167,12 @@ function Timeline({
                 <div className="run-error">
                     <strong>{failedRun.committed ? 'Committed · follow-up failed' : 'Procedure failed'}</strong>
                     <p>{failedRun.message}</p>
-                    {failedRun.committed && run.durable?.status === 'failed' && (
-                        <p>Retry acknowledges the follow-up failure and keeps completed steps.</p>
+                    {run.durable?.status === 'failed' && (
+                        <p>
+                            {failedRun.committed
+                                ? 'Retry acknowledges the follow-up failure and keeps completed steps.'
+                                : 'Retry resumes at the failed step and keeps completed steps.'}
+                        </p>
                     )}
                 </div>
             )}

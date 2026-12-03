@@ -426,6 +426,19 @@ still open.
 - ~~`workflow:retry` doesn't re-announce a second failure as `ProcedureError`~~: `cerebra:failure` (renamed from `cerebra:failed`)
   is recorded as failed, so a retry deletes it (D4).
 
+**Done: security, data quality and AI tooling (ADR 0012)**
+
+- The security audit's fixes: envelopes opened only in `Stored` (H1), strict restore and the
+  step key (L3), panics caught (M1), one redaction matcher with renderings, overlaps,
+  idempotence and caps (M2, M3, L1, L4), redacted 422 field names (L2), and the informational
+  items (HKDF debounce subkey, `ct_eq`, owner-only history).
+- Property tests, data-quality tests, the cross-sink leak sweep, generator path tests, fuzz
+  targets, cargo-deny, `#![forbid(unsafe_code)]`.
+- The `cerebra` skill, `cerebra:install`, `cerebra:show --json`, `llms.txt`,
+  `docs/ai/reference.md`, clearer macro errors.
+- The CRAP gate (`tools/crap`, docs/crap.md) and Clippy's complexity lints.
+- Open: binding envelopes to their field (ADR 0012 D6).
+
 **Done: the rename to procedures (ADR 0011)**
 
 - Cerebra's `Workflow` is now a **procedure**: `cerebra::Procedure`, `#[cerebra::procedure]`,

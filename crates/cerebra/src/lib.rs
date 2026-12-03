@@ -52,6 +52,7 @@
 //! # fn main() {}
 //! ```
 
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 /// Every Rust example of the README compiles, and runs unless it needs an application: it is
@@ -66,6 +67,11 @@ pub struct ReadmeDoctests;
 #[doc = include_str!("../../../docs/coming-from-brain.md")]
 pub struct ComingFromBrainDoctests;
 
+#[cfg(fuzzing)]
+#[doc(hidden)]
+#[path = "fuzz.rs"]
+pub mod __fuzz;
+mod caught;
 mod config;
 mod console;
 mod dispatch;
@@ -231,7 +237,7 @@ pub mod __private {
     /// # Errors
     ///
     /// The action's error, redacted.
-    pub async fn run_queued<P: crate::Payload, F: Future<Output = laravel::Result<crate::Flow>>>(
+    pub async fn run_queued<P: crate::Payload, F: Future<Output = laravel::Result<crate::Flow>> + Send>(
         action: &'static str,
         payload: &P,
         origin: Option<crate::CurrentRun>,
@@ -250,15 +256,16 @@ pub mod __private {
     pub async fn failed_hook<P, F, Fut, R>(payload: &P, error: &laravel::Error, hook: F) -> laravel::Result<()>
     where
         P: crate::Payload,
-        F: FnOnce(crate::JobFailure) -> Fut,
-        Fut: Future<Output = R>,
+        F: FnOnce(crate::JobFailure) -> Fut + Send,
+        Fut: Future<Output = R> + Send,
         R: crate::IntoFlow,
     {
         let secrets = payload.__secrets();
         let failure = crate::JobFailure::of(error, &secrets);
-        hook(failure)
+        // A panicking hook fails like an erroring one, redacted (ADR 0012 D7).
+        let work = Box::pin(async move { hook(failure).await.into_flow() });
+        crate::caught::unwound("the `failed` hook", work)
             .await
-            .into_flow()
             .map(drop)
             .map_err(|error| crate::runner::redacted(&error, &secrets))
     }

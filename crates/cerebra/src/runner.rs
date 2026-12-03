@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use laravel::queue::JobId;
 
+use crate::caught::unwound;
 use crate::events::{
     ActionCancelled, ActionError, ActionProcessed, ActionProcessing, ActionQueued, ActionSkipped, ProcedureError,
     ProcedureProcessed, ProcedureProcessing,
@@ -114,7 +115,7 @@ pub(crate) async fn queued<P: Payload>(
 /// A queued action, run by a worker: as part of the run that dispatched it, with its
 /// execution events, and with a redacted error for Laravel (ADR 0004). A `Flow::Cancel` is
 /// ignored: the procedure that queued the action has already moved on.
-pub(crate) async fn run_queued<P: Payload, F: Future<Output = laravel::Result<Flow>>>(
+pub(crate) async fn run_queued<P: Payload, F: Future<Output = laravel::Result<Flow>> + Send>(
     action: &'static str,
     payload: &P,
     origin: Option<CurrentRun>,
@@ -122,7 +123,8 @@ pub(crate) async fn run_queued<P: Payload, F: Future<Output = laravel::Result<Fl
     work: F,
 ) -> laravel::Result<()> {
     resume(origin, async {
-        let result = executed(action, payload, work).await;
+        // A panic fails the job like an error: announced, and redacted (ADR 0012 D7).
+        let result = executed(action, payload, unwound("the action", Box::pin(work))).await;
         settled(action, payload, result, attempt).await
     })
     .await
@@ -213,10 +215,12 @@ fn validated(
     }
 }
 
-/// `errors` with every message redacted; field names and the form are kept.
+/// `errors` with every message and every field name redacted: a map keyed by a secret names
+/// its entries' errors after the key (audit L2). The form is kept.
 fn scrubbed(errors: &InvalidInput, secrets: &Secrets) -> InvalidInput {
     let mut clean = InvalidInput::new();
     for (field, messages) in errors.errors() {
+        let field = secrets.redact(field);
         for message in messages {
             clean.add(field.clone(), secrets.redact(message));
         }
@@ -377,10 +381,13 @@ async fn attempt<P: Payload>(step: &Step<P>, payload: &mut P) -> laravel::Result
         ActionProcessing::at(step.name(), payload).dispatch().await?;
     }
     // An action in a durable step runs with its own idempotency key (ADR 0005 D7).
+    // A panic is an error of the step, like any other: rolled back, announced and redacted
+    // (ADR 0012 D7).
+    let call = unwound("the step", step.call(payload));
     let flow = if action {
-        resume(keyed(step.name()), step.call(payload)).await?
+        resume(keyed(step.name()), call).await?
     } else {
-        step.call(payload).await?
+        call.await?
     };
     if action {
         ActionProcessed::at(step.name(), payload).dispatch().await?;

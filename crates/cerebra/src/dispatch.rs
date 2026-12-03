@@ -185,10 +185,26 @@ pub(crate) fn debounce_key(options: &DispatchOptions, id: &str) -> laravel::Resu
     Ok(digest(keys.key(), id))
 }
 
-/// The hex HMAC-SHA256 of `id` under `key`.
-fn digest(key: &[u8], id: &str) -> String {
+/// HMAC-SHA256 of `message` under `key`.
+fn hmac(key: &[u8], message: &[&[u8]]) -> [u8; 32] {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts keys of any length");
-    mac.update(b"cerebra:debounce:");
+    for part in message {
+        mac.update(part);
+    }
+    mac.finalize().into_bytes().into()
+}
+
+/// HKDF-SHA256 (RFC 5869) of `key` for `info`, 32 bytes, without a salt: a subkey used for
+/// nothing but `info`, so the application key itself never keys a digest (audit I1).
+fn subkey(key: &[u8], info: &[u8]) -> [u8; 32] {
+    let pseudorandom = hmac(&[0; 32], &[key]);
+    hmac(&pseudorandom, &[info, &[1]])
+}
+
+/// The hex HMAC-SHA256 of `id` under the debounce subkey of `key`.
+fn digest(key: &[u8], id: &str) -> String {
+    let subkey = subkey(key, b"cerebra:debounce:v1");
+    let mut mac = Hmac::<Sha256>::new_from_slice(&subkey).expect("HMAC accepts keys of any length");
     mac.update(id.as_bytes());
     mac.finalize().into_bytes().iter().fold(String::new(), |mut hex, byte| {
         use std::fmt::Write as _;
@@ -296,5 +312,49 @@ mod tests {
         assert_ne!(one, digest(b"key", "user-2"));
         assert_ne!(one, digest(b"other key", "user-1"));
         assert_eq!(one, digest(b"key", "user-1"));
+    }
+
+    /// RFC 5869, test case 3 (no salt, no info): the first 32 bytes of its output.
+    #[test]
+    fn the_subkey_is_hkdf_sha256() {
+        let okm = subkey(&[0x0b; 22], b"");
+        let hex = okm.iter().fold(String::new(), |mut hex, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
+        assert_eq!(hex, "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 512,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// Debounce IDs are keyed digests: the same value and key give the same ID, different
+        /// values or keys give different IDs, and the ID is 64 hex digits that never hold the
+        /// value (ADR 0008 D1, ADR 0012 D1).
+        #[test]
+        fn debounce_digests_are_deterministic_and_distinct(
+            // Keys as `APP_KEY` holds them: 32 bytes. HMAC zero-pads a short key, so keys of
+            // different lengths, such as `[]` and `[0]`, could be the same key (audit note).
+            key in proptest::prelude::any::<[u8; 32]>(),
+            other_key in proptest::prelude::any::<[u8; 32]>(),
+            id in "\\PC{0,64}",
+            other in "\\PC{0,64}",
+        ) {
+            let one = digest(&key, &id);
+            proptest::prop_assert_eq!(&one, &digest(&key, &id));
+            proptest::prop_assert_eq!(one.len(), 64);
+            proptest::prop_assert!(one.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+            if other != id {
+                proptest::prop_assert_ne!(&one, &digest(&key, &other));
+            }
+            if other_key != key {
+                proptest::prop_assert_ne!(&one, &digest(&other_key, &id));
+            }
+        }
     }
 }

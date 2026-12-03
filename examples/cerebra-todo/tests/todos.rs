@@ -23,7 +23,15 @@ fn new_todo(allow_duplicate: bool) -> CreatePayload {
 
 #[laravel::test]
 async fn the_dashboard_supports_partial_reloads(app: Application) {
-    let page = app.get("/").await.assert_ok().assert_inertia();
+    // An Inertia visit without an asset version gets `409` once the frontend is built (the
+    // version is a hash of Vite's manifest): then it's a full page load, as in a browser.
+    let visit = app.get("/").header("X-Inertia", "true").await;
+    let response = if visit.status().as_u16() == 409 {
+        app.get("/").await
+    } else {
+        visit
+    };
+    let page = response.assert_ok().assert_inertia();
     page.component("Todos").has_count("todos", 0).has_count("events", 0);
     page.reload_only(&["events", "workers"])
         .await
@@ -140,7 +148,13 @@ async fn the_worker_retries_notifications_and_records_redacted_terminal_failures
     let workers = serde_json::to_value(runs::workers().await?)?;
     assert_eq!(workers["pending"], json!([]));
     assert_eq!(workers["failed"].as_array().unwrap().len(), 1);
-    assert!(!workers.to_string().contains(SECRET));
+    let (stored_payload, stored_error) = db::query!("SELECT payload, error FROM failed_jobs")
+        .select_one_as::<(String, String)>()
+        .await?
+        .unwrap();
+    assert!(!stored_payload.contains(SECRET));
+    assert!(!stored_error.contains(SECRET));
+    assert!(stored_error.contains("[redacted]"));
     assert!(!todo::list().await?[0].notified);
     Ok(())
 }

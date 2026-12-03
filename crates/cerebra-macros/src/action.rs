@@ -639,9 +639,13 @@ fn services<'a>(inputs: impl Iterator<Item = &'a FnArg>) -> syn::Result<(Vec<Ide
 /// An action is an `async fn`, generic only when it lists the payloads it serves.
 fn checked(signature: &syn::Signature, generic: bool) -> syn::Result<()> {
     if signature.asyncness.is_none() {
+        let name = &signature.ident;
         return Err(syn::Error::new_spanned(
             signature.fn_token,
-            "an action is an `async fn`",
+            format!(
+                "an action is an `async fn`: write `pub async fn {name}(payload: &mut YourPayload)`, \
+                 even when it doesn't await, and allow `clippy::unused_async` on it if Clippy objects"
+            ),
         ));
     }
     if !generic && (!signature.generics.params.is_empty() || signature.generics.where_clause.is_some()) {
@@ -1258,6 +1262,10 @@ mod tests {
         }
     }
 
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "one assertion per case: each `assert!` expands to a branch"
+    )]
     #[test]
     fn a_queued_action_gets_a_job_and_dispatch() {
         let output = expanded(

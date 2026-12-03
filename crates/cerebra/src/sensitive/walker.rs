@@ -119,8 +119,9 @@ impl Walker {
     }
 
     /// A scalar, encoded exactly as `serde_json` does; inside a secret it is recorded, also in
-    /// its `Display` form when that differs (a float `48291.0` displays as `48291`).
-    fn leaf(&self, value: Result<Value, serde_json::Error>, display: Option<String>) -> Walked {
+    /// the other forms a message may print it in (`renderings`): a float `48291.0` displays as
+    /// `48291`, an `f32` widened to `f64` shows more digits, an integer may be printed in hex.
+    fn leaf(&self, value: Result<Value, serde_json::Error>, display: Vec<String>) -> Walked {
         // Infallible with the `arbitrary_precision` JSON numbers Laravel enables; kept as an error.
         let value = value.map_err(ser::Error::custom)?;
         if self.policy == Policy::Secret {
@@ -130,7 +131,9 @@ impl Walker {
                 Value::Number(number) => frame.record(number.to_string()),
                 _ => {}
             }
-            frame.record(display.unwrap_or_default());
+            for shown in display {
+                frame.record(shown);
+            }
         }
         Ok(value)
     }
@@ -174,7 +177,7 @@ impl Walker {
                 .borrow_mut()
                 .record(String::from_utf8_lossy(bytes).into_owned());
         }
-        self.leaf(serde_json::value::Serializer.serialize_bytes(bytes), None)
+        self.leaf(serde_json::value::Serializer.serialize_bytes(bytes), Vec::new())
     }
 }
 
@@ -193,8 +196,28 @@ macro_rules! leaves {
             self.leaf(serde_json::value::Serializer.$method(value), display)
         }
     )*};
-    (@display shown, $value:ident) => { Some($value.to_string()) };
-    (@display same, $value:ident) => { None };
+    (@display float, $value:ident) => { floats(f64::from($value), $value.to_string(), format!("{:e}", $value)) };
+    (@display integer, $value:ident) => {
+        integers(format!("{:x}", $value), format!("{:X}", $value), $value.to_string().len())
+    };
+    (@display same, $value:ident) => { Vec::new() };
+}
+
+/// The other ways a message shows a float: as it displays, widened to `f64` (an `f32` shows
+/// more digits then), and in exponent form (audit M2).
+fn floats(wide: f64, shown: String, exponent: String) -> Vec<String> {
+    vec![shown, wide.to_string(), exponent, format!("{wide:e}")]
+}
+
+/// The other ways a message shows an integer: in hex with its prefix, and bare hex when it is
+/// as long as the decimal form, so a small number's hex (`10` is `a`) doesn't redact every
+/// letter (audit M2).
+fn integers(lower: String, upper: String, decimal: usize) -> Vec<String> {
+    let mut forms = vec![format!("0x{lower}"), format!("0X{upper}")];
+    if lower.len() >= decimal.max(4) {
+        forms.extend([lower, upper]);
+    }
+    forms
 }
 
 impl ser::Serializer for Walker {
@@ -210,18 +233,18 @@ impl ser::Serializer for Walker {
 
     leaves! {
         serialize_bool(bool, same);
-        serialize_i8(i8, same);
-        serialize_i16(i16, same);
-        serialize_i32(i32, same);
-        serialize_i64(i64, same);
-        serialize_i128(i128, same);
-        serialize_u8(u8, same);
-        serialize_u16(u16, same);
-        serialize_u32(u32, same);
-        serialize_u64(u64, same);
-        serialize_u128(u128, same);
-        serialize_f32(f32, shown);
-        serialize_f64(f64, shown);
+        serialize_i8(i8, integer);
+        serialize_i16(i16, integer);
+        serialize_i32(i32, integer);
+        serialize_i64(i64, integer);
+        serialize_i128(i128, integer);
+        serialize_u8(u8, integer);
+        serialize_u16(u16, integer);
+        serialize_u32(u32, integer);
+        serialize_u64(u64, integer);
+        serialize_u128(u128, integer);
+        serialize_f32(f32, float);
+        serialize_f64(f64, float);
         serialize_char(char, same);
         serialize_str(&str, same);
     }

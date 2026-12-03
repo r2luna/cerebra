@@ -1,6 +1,8 @@
-//! Cerebra's console commands (ADR 0007): `make:procedure`, `make:action`, `make:query`,
-//! `cerebra:show` and `cerebra:run`. The provider discovers them with `app.discover`.
+//! Cerebra's console commands (ADR 0007, ADR 0012): `make:procedure`, `make:action`, `make:query`,
+//! `cerebra:show`, `cerebra:run` and `cerebra:install`. The provider discovers them with `app.discover`.
 
+pub(crate) mod install;
+pub(crate) mod json;
 pub(crate) mod make;
 pub(crate) mod modules;
 pub(crate) mod run;
@@ -141,9 +143,17 @@ pub async fn cerebra_show(
     /// Show only the domains whose name contains this text.
     #[arg(long)]
     domain: Option<String>,
+    /// Print the whole registry as JSON (`"schema": "cerebra.registry/1"`), for tools and
+    /// coding agents; the other options don't apply.
+    #[arg(long)]
+    json: bool,
     config: Section<CerebraConfig>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
+    if json {
+        console.line(format!("{:#}", json::registry()));
+        return Ok(0);
+    }
     let verbosity = if console.is_very_verbose() {
         2
     } else {
@@ -177,6 +187,30 @@ pub(crate) fn width(columns: Option<&str>) -> usize {
         .and_then(|columns| columns.trim().parse().ok())
         .filter(|width| *width >= 40)
         .unwrap_or(80)
+}
+
+/// Install Cerebra's skill for the application's coding agents: `.agents/skills/cerebra/`, and a
+/// Cerebra section in `AGENTS.md`. Running it again refreshes both.
+#[command("cerebra:install")]
+pub async fn cerebra_install(console: &mut Console) -> laravel::Result<u8> {
+    let base = laravel::config().app.base_path.clone();
+    match install::install(&base) {
+        Ok(changes) => {
+            for (path, change) in changes {
+                let path = path.display();
+                match change {
+                    install::Change::Created => console.success(format!("Created {path}")),
+                    install::Change::Updated => console.success(format!("Updated {path}")),
+                    install::Change::Unchanged => console.info(format!("{path} is up to date")),
+                }
+            }
+            Ok(0)
+        }
+        Err(error) => {
+            console.error(format!("Cerebra's skill wasn't installed: {error}."));
+            Ok(1)
+        }
+    }
 }
 
 /// Run a procedure or an action now, or send it, after asking for its payload (Brain's

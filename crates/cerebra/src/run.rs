@@ -73,7 +73,10 @@ pub struct CurrentRun {
     /// procedure nested in the step gets `"<step key>/<action>"`, then `#2`, `#3` when the same
     /// action runs again in the step. `None` outside a durable step, and in a queued job, which
     /// runs outside it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ///
+    /// Never read back from a job row: a key there was put by someone other than Cerebra, and
+    /// a forged one could make a gateway treat a new call as a repeat (audit L3, ADR 0012 D6).
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub step_key: Option<String>,
 }
 

@@ -33,10 +33,10 @@ use crate::{Payload, Steps};
 ///
 /// # Durable procedures
 ///
-/// `#[cerebra::procedure(durable, name = "users.register")]` also makes the procedure a Laravel
-/// durable procedure (PHP Brain's `$chain = true`). `RegisterUserProcedure::start(payload)`
-/// starts a run in which each action is a recorded step. A run that sleeps, retries or
-/// resumes in another worker replays the recorded steps instead of running them again. The
+/// `#[cerebra::procedure(durable, name = "users.register")]` also runs the procedure on a
+/// Laravel durable workflow, its generated `<Name>Workflow` (PHP Brain's `$chain = true`).
+/// `RegisterUserProcedure::start(payload)` starts a run in which each action is a recorded
+/// step. A run that sleeps, retries or resumes in another worker replays the recorded steps instead of running them again. The
 /// payload must be `Serialize` and `Deserialize`, and steps record it encrypted as
 /// [`Stored`](crate::Stored). Inside a step, [`current_run`](crate::current_run) gives the
 /// step's idempotency key. See ADR 0005.

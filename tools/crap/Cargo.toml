@@ -1,0 +1,20 @@
+[package]
+name = "cerebra-crap"
+description = "The CRAP gate: crap4j's change risk score per Rust function, from syn and llvm-cov's lcov (docs/crap.md)"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "crap"
+path = "src/main.rs"
+
+[dependencies]
+syn = { workspace = true, features = ["full", "visit"] }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

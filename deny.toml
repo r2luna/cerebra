@@ -1,0 +1,51 @@
+# Supply-chain checks for the workspace (ADR 0012 D5): `cargo deny check`.
+# cargo-deny covers advisories (the RustSec database, as cargo-audit does), licenses, banned
+# or duplicate crates, and where crates come from, in one tool.
+
+[graph]
+all-features = true
+
+[advisories]
+# Every RustSec advisory fails the check, unsound and unmaintained crates included. An ignore
+# needs the advisory's ID and a reason here.
+version = 2
+yanked = "deny"
+unmaintained = "workspace"
+ignore = []
+
+[licenses]
+version = 2
+# Permissive licenses only: the crates are MIT, and so may be anything they ship with.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "0BSD",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# The workspace's own crates aren't published (`publish = false`).
+ignore = true
+
+[bans]
+# Several versions of a crate are common in Laravel Rust's tree: reported, not failed.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+# Crates come from crates.io only: no git dependencies, no other registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

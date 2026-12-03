@@ -25,7 +25,7 @@ pub struct CerebraConfig {
     #[env("CEREBRA_ROOT")]
     pub root: Option<String>,
 
-    /// Group generated files by domain: `src/cerebra/<domain>/procedures/…`.
+    /// Group generated files by domain: `src/[<root>/]<domain>/procedures/…`.
     #[env("CEREBRA_USE_DOMAINS", default = false)]
     pub use_domains: bool,
 

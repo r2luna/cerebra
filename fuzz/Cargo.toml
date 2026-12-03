@@ -1,0 +1,52 @@
+# Fuzz targets for Cerebra (ADR 0012 D2). Outside the workspace: they need nightly and
+# libFuzzer. Run one with `cargo +nightly fuzz run <target>` from the repository root; see
+# fuzz/README.md.
+[package]
+name = "cerebra-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+cerebra = { path = "../crates/cerebra", features = ["sqlite"] }
+laravel-rust = { version = "=0.1.4", default-features = false, features = ["database-sqlite"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+syn = { version = "2", features = ["full"] }
+tokio = { version = "1", default-features = false, features = ["rt"] }
+
+[[bin]]
+name = "envelope"
+path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "run_input"
+path = "fuzz_targets/run_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "modules"
+path = "fuzz_targets/modules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "generator_names"
+path = "fuzz_targets/generator_names.rs"
+test = false
+doc = false
+bench = false

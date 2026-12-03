@@ -1,0 +1,4 @@
+# Complexity limits that catch while writing what the CRAP gate catches in CI (docs/crap.md,
+# ADR 0012 D11). Both lints are enabled in `[workspace.lints.clippy]`.
+cognitive-complexity-threshold = 20
+too-many-lines-threshold = 100

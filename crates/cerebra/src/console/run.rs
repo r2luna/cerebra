@@ -199,7 +199,12 @@ pub(crate) fn parse(kind: Input, text: &str) -> Result<Value, &'static str> {
             .and_then(serde_json::Number::from_f64)
             .map(Value::Number)
             .ok_or("Enter a number."),
-        Input::Bool => Ok(Value::Bool(matches!(text.trim(), "true" | "yes" | "1"))),
+        // Strict: an answer that is neither yes nor no is asked again, never read as `false`.
+        Input::Bool => match text.trim().to_lowercase().as_str() {
+            "true" | "yes" | "y" | "1" | "on" => Ok(Value::Bool(true)),
+            "false" | "no" | "n" | "0" | "off" => Ok(Value::Bool(false)),
+            _ => Err("Enter yes or no."),
+        },
         Input::Text => Ok(Value::String(text.to_owned())),
         Input::Auto => Ok(serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))),
     }
@@ -338,8 +343,26 @@ impl History {
             std::fs::write(ignore, "*\n!.gitignore\n")?;
         }
         let text = serde_json::to_string_pretty(&entries).map_err(std::io::Error::other)?;
-        std::fs::write(&self.path, text)
+        write_private(&self.path, text.as_bytes())
     }
+}
+
+/// Write `contents` to `path` readable by its owner only (0600 on Unix), and atomically: a
+/// temporary file next to it is renamed over it, so a crash never leaves half a history, and
+/// the history is never readable by others, even for a moment (audit I5).
+fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&temporary);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temporary)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, path)
 }
 
 /// A payload as asked for: the input, and what of it is private.
@@ -700,6 +723,10 @@ mod tests {
         }
     }
 
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "one assertion per case: each `assert!` expands to a branch"
+    )]
     #[test]
     fn answers_parse_by_input() {
         assert_eq!(parse(Input::Integer, " 42 "), Ok(json!(42)));
@@ -709,7 +736,30 @@ mod tests {
         assert_eq!(parse(Input::Float, "NaN"), Err("Enter a number."));
         assert_eq!(parse(Input::Float, "x"), Err("Enter a number."));
         assert_eq!(parse(Input::Bool, "yes"), Ok(json!(true)));
+        assert_eq!(parse(Input::Bool, " Yes "), Ok(json!(true)));
+        assert_eq!(parse(Input::Bool, "TRUE"), Ok(json!(true)));
         assert_eq!(parse(Input::Bool, "no"), Ok(json!(false)));
+        assert_eq!(parse(Input::Bool, "Off"), Ok(json!(false)));
+        assert_eq!(parse(Input::Bool, "maybe"), Err("Enter yes or no."));
+        assert_eq!(parse(Input::Bool, ""), Err("Enter yes or no."));
+        // Integers: no exponent, no other digits, nothing beyond `u64`.
+        assert_eq!(parse(Input::Integer, "+5"), Ok(json!(5)));
+        assert_eq!(parse(Input::Integer, "-0"), Ok(json!(0)));
+        assert_eq!(parse(Input::Integer, "1e3"), Err("Enter a whole number."));
+        assert_eq!(parse(Input::Integer, "0x10"), Err("Enter a whole number."));
+        assert_eq!(parse(Input::Integer, "\u{664}\u{662}"), Err("Enter a whole number."));
+        assert_eq!(
+            parse(Input::Integer, "18446744073709551616"),
+            Err("Enter a whole number.")
+        );
+        assert_eq!(
+            parse(Input::Integer, "-9223372036854775809"),
+            Err("Enter a whole number.")
+        );
+        // Floats: finite only.
+        assert_eq!(parse(Input::Float, "inf"), Err("Enter a number."));
+        assert_eq!(parse(Input::Float, "1e400"), Err("Enter a number."));
+        assert_eq!(parse(Input::Float, "1e3"), Ok(json!(1000.0)));
         assert_eq!(parse(Input::Text, "42"), Ok(json!("42")));
         assert_eq!(parse(Input::Auto, "[1, 2]"), Ok(json!([1, 2])));
         assert_eq!(parse(Input::Auto, "monthly"), Ok(json!("monthly")));
@@ -855,6 +905,22 @@ mod tests {
         let all = history.all();
         assert_eq!(all.len(), HISTORY_LIMIT);
         assert_eq!(all[0].target, format!("app::t{HISTORY_LIMIT}"), "newest first");
+        // Owner-only, after the first write and after overwrites, with no temporary file left.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(directory.join("cerebra/history.json"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let left: Vec<_> = std::fs::read_dir(directory.join("cerebra"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(left.len(), 2, "history.json and .gitignore: {left:?}");
         std::fs::write(directory.join("cerebra/history.json"), "not json").unwrap();
         assert_eq!(history.all(), [], "unreadable");
         std::fs::remove_dir_all(&directory).unwrap();
@@ -862,5 +928,37 @@ mod tests {
         assert_eq!(super::super::width(Some("10")), 80, "too narrow");
         assert_eq!(super::super::width(Some("wide")), 80);
         assert_eq!(super::super::width(None), 80);
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 512,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// What `cerebra:run` reads from a typed answer is the value typed (ADR 0012 D4):
+        /// integers and finite floats round-trip, text is kept as typed, and `parse` never
+        /// panics on any input.
+        #[test]
+        fn typed_answers_round_trip(
+            signed in proptest::prelude::any::<i64>(),
+            unsigned in proptest::prelude::any::<u64>(),
+            float in proptest::prelude::any::<f64>(),
+            text in "\\PC{0,32}",
+        ) {
+            proptest::prop_assert_eq!(parse(Input::Integer, &signed.to_string()), Ok(json!(signed)));
+            proptest::prop_assert_eq!(parse(Input::Integer, &format!(" {unsigned}\t")), Ok(json!(unsigned)));
+            let parsed = parse(Input::Float, &float.to_string());
+            if float.is_finite() {
+                proptest::prop_assert_eq!(parsed.ok().and_then(|value| value.as_f64()), Some(float));
+            } else {
+                proptest::prop_assert_eq!(parsed, Err("Enter a number."));
+            }
+            proptest::prop_assert_eq!(parse(Input::Text, &text), Ok(Value::String(text.clone())));
+            for kind in [Input::Bool, Input::Integer, Input::Float, Input::Auto] {
+                let _ = parse(kind, &text);
+            }
+        }
     }
 }

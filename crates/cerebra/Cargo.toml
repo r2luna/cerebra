@@ -13,7 +13,7 @@ readme = "../../README.md"
 documentation = "https://docs.rs/cerebra"
 keywords = ["laravel", "procedure", "actions", "ddd", "queue"]
 categories = ["web-programming", "development-tools"]
-include = ["src/**/*.rs", "stubs/*.stub", "Cargo.toml", "LICENSE.md"]
+include = ["src/**/*.rs", "stubs/*.stub", "skills/**/*.md", "Cargo.toml", "LICENSE.md"]
 
 [features]
 # A database driver for building Cerebra on its own (docs.rs, `cargo publish` verification).
@@ -39,12 +39,16 @@ tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 hmac.workspace = true
+aho-corasick.workspace = true
+unicode-normalization.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
 # Tests run on in-memory SQLite (ADR 0001): no PostgreSQL service needed.
 laravel-rust = { workspace = true, features = ["database-sqlite", "inertia"] }
 trybuild.workspace = true
+proptest.workspace = true
+unicode-normalization.workspace = true
 base64.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

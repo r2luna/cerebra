@@ -28,14 +28,15 @@ impl Options {
 /// in `!` is a flag), each at most once.
 pub(crate) fn parse(attribute: TokenStream, allowed: &[&str], attribute_name: &str) -> syn::Result<Options> {
     let expected = if allowed.is_empty() {
-        format!("`#[cerebra::{attribute_name}]` takes no options")
+        format!("`#[cerebra::{attribute_name}]` takes no options: write it as `#[cerebra::{attribute_name}]`")
     } else {
         let names: Vec<String> = allowed
             .iter()
             .map(|name| format!("`{}`", name.trim_end_matches('!')))
             .collect();
         format!(
-            "unknown `#[cerebra::{attribute_name}]` option: expected {}",
+            "unknown `#[cerebra::{attribute_name}]` option: expected {} (the options are listed in \
+             the `cerebra` skill, `references/macros.md`)",
             names.join(" or ")
         )
     };

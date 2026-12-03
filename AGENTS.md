@@ -28,6 +28,9 @@ workflows, which a durable procedure runs on (its generated `<Name>Workflow` ada
   and `cerebra::JobFailure`.
   `0011-rename-procedure.md` records the rename of Cerebra's workflows to procedures. ADRs
   0001–0010 keep the old name as history.
+  `0012-security-quality-ai.md` records the security audit's fixes (envelopes opened only in
+  `Stored`, panics caught, the redaction matcher and its caps), the property, data-quality and
+  fuzz tests, supply-chain checks, `cerebra:show --json`, `cerebra:install` and the CRAP gate.
   `0003-core-runtime.md` records the sync runtime's decisions (validation, cancel, events,
   run context, `Inject<T>` parameters, coverage policy). `0002-sensitive.md` records
   sensitive data: the types, keys, redaction and the encrypted `Stored<T>` form.
@@ -39,8 +42,18 @@ Cargo.toml                 workspace (pins laravel-rust = "=0.1.4")
 crates/cerebra/            runtime crate users depend on (provider, config, runner, console)
 crates/cerebra-macros/     proc macros, re-exported as #[cerebra::action|procedure|query]
 crates/cerebra/stubs/      the generators' templates (make:procedure|action|query)
+crates/cerebra/skills/     the `cerebra` skill for coding agents, which `cerebra:install` copies
+crates/cerebra/tests/      integration tests; `properties.rs`, `data_quality.rs`, `audit.rs`,
+                           `leak_sweep.rs` hold the security and data guarantees (ADR 0012)
 examples/demo-app/         a Laravel Rust app using Cerebra end to end (workspace member, CI e2e)
 docs/adr/                  architecture decision records
+docs/ai/reference.md       the API cheat sheet for agents, and the `cerebra:show --json` schema
+docs/crap.md               the CRAP gate
+fuzz/                      cargo-fuzz targets (own workspace, nightly; fuzz/README.md)
+tools/crap/                the CRAP gate's tool (workspace member, unpublished)
+deny.toml                  cargo-deny: advisories, licenses, bans, sources
+llms.txt                   the index for language models
+examples/cerebra-todo/     a visual Inertia app (own workspace, `laravel dev`)
 docs/coming-from-brain.md  the PHP → Rust migration guide
 docs/upstream/             drafts of issues for Laravel Rust (not filed)
 README.md                  the workspace's and the `cerebra` crate's readme
@@ -57,10 +70,23 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace --all-targets   # or: cargo test --workspace
 cargo test --workspace --doc
-cargo llvm-cov nextest --workspace --fail-under-lines 100 --ignore-filename-regex 'cerebra-macros/src/lib\.rs|examples/'
+cargo llvm-cov nextest --workspace --lcov --output-path lcov.info --fail-under-lines 100 \
+  --ignore-filename-regex 'cerebra-macros/src/lib\.rs|examples/|tools/'
+cargo run -q -p cerebra-crap -- --fail        # the CRAP gate, on that lcov.info (docs/crap.md)
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p cerebra-macros -p cerebra --features cerebra/sqlite
+cargo deny check                               # advisories, licenses, bans, sources (deny.toml)
 typos
 ```
+
+Then run plain `cargo test --workspace` 20 times in a row (the flake loop, below). The fuzz
+targets build and run with nightly: `cargo +nightly fuzz run envelope -- -max_total_time=60`
+(fuzz/README.md).
+
+- A function over CRAP 30 fails the gate: split it, don't raise the threshold. Clippy's
+  `cognitive_complexity` (20) and `too_many_lines` (100) are on (`clippy.toml`); allow them
+  only on a test made of one assertion per case, with a reason.
+- Every guarantee about secrets has a property test (`tests/properties.rs`) and a sweep over
+  every sink (`tests/leak_sweep.rs`). Add to them when adding a place a secret can go.
 
 Coverage notes (ADR 0003):
 

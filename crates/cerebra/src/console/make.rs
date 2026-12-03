@@ -1127,4 +1127,48 @@ mod tests {
         std::fs::set_permissions(&lib, permissions).unwrap();
         std::fs::remove_dir_all(&base).unwrap();
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 1024,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// Whatever a user types as a name, a domain or a root, what the generators accept is a
+        /// plain identifier: no separator, no dot, no drive, nothing a path could climb with
+        /// (ADR 0012 D3).
+        #[test]
+        fn accepted_names_and_segments_are_identifiers(
+            name in "\\PC{0,24}|[./\\\\a-zA-Z_ -]{0,16}",
+            domain in "\\PC{0,16}|[./\\\\a-z_ -]{0,12}",
+            root in "\\PC{0,16}|[./\\\\a-z_ -]{0,16}",
+            suffix in proptest::prelude::any::<bool>(),
+            domains in proptest::prelude::any::<bool>(),
+        ) {
+            let plain = |text: &str| {
+                !text.is_empty()
+                    && text.chars().all(|character| character.is_ascii_alphanumeric() || character == '_')
+                    && !text.starts_with(|character: char| character.is_ascii_digit())
+            };
+            let config = CerebraConfig {
+                root: Some(root.clone()),
+                use_domains: domains,
+                use_suffix: suffix,
+                ..config()
+            };
+            for kind in [Kind::Procedure, Kind::Action, Kind::Query] {
+                if let Ok(names) = names(kind, &name, &config) {
+                    proptest::prop_assert!(plain(&names.file), "{:?}", names.file);
+                    proptest::prop_assert!(plain(&names.item), "{:?}", names.item);
+                    proptest::prop_assert!(plain(&names.payload), "{:?}", names.payload);
+                }
+                if let Ok(segments) = segments(kind, Some(&domain), &config) {
+                    for segment in unclashed(segments).0 {
+                        proptest::prop_assert!(plain(&segment), "{segment:?}");
+                    }
+                }
+            }
+        }
+    }
 }

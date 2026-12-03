@@ -1,4 +1,4 @@
-error: `#[cerebra::query]` takes no options
+error: `#[cerebra::query]` takes no options: write it as `#[cerebra::query]`
  --> tests/ui/query_with_options.rs:1:18
   |
 1 | #[cerebra::query(cached = true)]

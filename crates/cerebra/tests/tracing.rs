@@ -94,3 +94,58 @@ async fn steps_run_inside_a_procedure_span(_app: Application) -> laravel::Result
     );
     Ok(())
 }
+
+/// Captures each event's fields, formatted as `tracing` formats them.
+#[derive(Clone, Default)]
+struct Events(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct Fields(String);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                use std::fmt::Write as _;
+                write!(self.0, "{}={value:?} ", field.name()).expect("writing to a String");
+            }
+        }
+        let mut fields = Fields(String::new());
+        event.record(&mut fields);
+        self.0.lock().unwrap().push(fields.0);
+    }
+}
+
+/// A payload logged through `tracing`, as a `Debug` or `Display` field, carries none of its
+/// secrets: the log line is the same for any secrets of the same shape (ADR 0012 D1).
+#[test]
+fn traced_payloads_never_depend_on_secrets() {
+    use common::arbitrary::{account, config, plain, secret_pair};
+    use proptest::strategy::Strategy as _;
+
+    let events = Events::default();
+    let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    tracing::callsite::rebuild_interest_cache();
+    let mut runner = proptest::test_runner::TestRunner::new(config(128));
+    let strategy = (plain(), secret_pair()).prop_map(|(plain, (first, second))| (plain, first, second));
+    let result = runner.run(&strategy, |(plain, first, second)| {
+        let lines: Vec<String> = [account(&plain, &first), account(&plain, &second)]
+            .iter()
+            .map(|account| {
+                events.0.lock().unwrap().clear();
+                tracing::info!(
+                    payload = ?account,
+                    password = %account.password,
+                    pin = %account.pin,
+                    tokens = ?account.tokens,
+                    "a payload"
+                );
+                events.0.lock().unwrap().join("|")
+            })
+            .collect();
+        proptest::prop_assert!(!lines[0].is_empty(), "the event was captured");
+        proptest::prop_assert_eq!(&lines[0], &lines[1]);
+        Ok(())
+    });
+    if let Err(error) = result {
+        panic!("{error}");
+    }
+}

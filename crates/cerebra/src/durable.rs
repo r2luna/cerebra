@@ -8,12 +8,8 @@
 //! reads the payload, which the recorded steps restore the same way on every replay.
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::panic::AssertUnwindSafe;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use laravel::db::AfterCommitError;
@@ -24,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::caught::Caught;
 use crate::dispatch::Sleep;
 use crate::events::{
     ActionCancelled, ActionError, ActionSkipped, ProcedureError, ProcedureProcessed, ProcedureProcessing,
@@ -427,7 +424,7 @@ async fn limited(limit: Option<Duration>, work: Caught<'_>) -> Tried {
     };
     match caught {
         Ok(result) => Tried::Done(result),
-        Err(panic) => Tried::Interrupted(laravel::Error::msg(format!("the step panicked: {panic}"))),
+        Err(panic) => Tried::Interrupted(crate::caught::panicked("the step", &panic)),
     }
 }
 
@@ -765,10 +762,7 @@ fn announced(caught: Result<laravel::Result<Flow>, String>, secrets: &Secrets) -
     match caught {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(error)) => Err(handed(error, secrets)),
-        Err(panic) => Err(handed(
-            laravel::Error::msg(format!("the step panicked: {panic}")),
-            secrets,
-        )),
+        Err(panic) => Err(handed(crate::caught::panicked("the step", &panic), secrets)),
     }
 }
 
@@ -776,32 +770,33 @@ fn locked(seen: &Mutex<Secrets>) -> std::sync::MutexGuard<'_, Secrets> {
     seen.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A step's work that turns a panic into an error, so Laravel never records a panic message,
-/// which could quote a secret, unredacted. Not generic: one copy serves every payload type.
-struct Caught<'a>(BoxFuture<'a, laravel::Result<Flow>>);
-
-impl Future for Caught<'_> {
-    type Output = Result<laravel::Result<Flow>, String>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let work = self.0.as_mut();
-        match std::panic::catch_unwind(AssertUnwindSafe(|| work.poll(cx))) {
-            Ok(Poll::Pending) => Poll::Pending,
-            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
-            Err(panic) => Poll::Ready(Err(panic
-                .downcast_ref::<&str>()
-                .map(ToString::to_string)
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_default())),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A try finishes, runs past its timeout, or panics: all three from one test binary, since
+    /// coverage counts the best single copy of a function (AGENTS.md, "Coverage notes").
+    #[test]
+    fn a_try_is_limited_and_caught() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            let done = limited(None, Caught(Box::pin(async { Ok(Flow::Continue) }))).await;
+            assert!(matches!(done, Tried::Done(Ok(Flow::Continue))));
+            let slow = Caught(Box::pin(std::future::pending()));
+            let slow = limited(Some(Duration::from_millis(1)), slow).await;
+            assert!(matches!(&slow, Tried::Interrupted(error) if error.to_string().contains("timeout")));
+            let panicking = Caught(Box::pin(async { panic!("a synthetic panic") }));
+            let panicked = limited(Some(Duration::from_secs(60)), panicking).await;
+            assert!(
+                matches!(&panicked, Tried::Interrupted(error) if error.to_string() == "the step panicked: a synthetic panic")
+            );
+        });
+    }
 
     fn checked(recorded: &Value, planned: &[&'static str], strict: bool) -> Result<(), String> {
         let planned = plan(planned.iter().copied());

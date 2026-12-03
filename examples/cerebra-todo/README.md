@@ -10,8 +10,10 @@ From the repository root, with Rust 1.99.1 and a Node version supported by `pack
 ```sh
 cd examples/cerebra-todo
 npm ci
-cp -n .env.example .env
-~/.laravel/bin/laravel key:generate
+if [ ! -f .env ]; then
+    cp .env.example .env
+    ~/.laravel/bin/laravel key:generate
+fi
 ~/.laravel/bin/laravel migrate
 ~/.laravel/bin/laravel dev
 ```
