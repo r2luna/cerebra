@@ -31,6 +31,8 @@ workflows, which a durable procedure runs on (its generated `<Name>Workflow` ada
   `0012-security-quality-ai.md` records the security audit's fixes (envelopes opened only in
   `Stored`, panics caught, the redaction matcher and its caps), the property, data-quality and
   fuzz tests, supply-chain checks, `cerebra:show --json`, `cerebra:install` and the CRAP gate.
+  `0013-config-matrix.md` records the configuration matrix, the name rules and their refusals,
+  and introspection in every layout.
   `0003-core-runtime.md` records the sync runtime's decisions (validation, cancel, events,
   run context, `Inject<T>` parameters, coverage policy). `0002-sensitive.md` records
   sensitive data: the types, keys, redaction and the encrypted `Stored<T>` form.
@@ -82,6 +84,9 @@ Then run plain `cargo test --workspace` 20 times in a row (the flake loop, below
 targets build and run with nightly: `cargo +nightly fuzz run envelope -- -max_total_time=60`
 (fuzz/README.md).
 
+- After changing a generator, a stub or `cerebra:show`, also build every configuration:
+  `cargo test -p cerebra --test matrix -- --include-ignored` (tests/matrix.rs, CI job `matrix`,
+  ADR 0013). The first run builds `laravel-rust` into `target/cerebra-matrix/` (minutes).
 - A function over CRAP 30 fails the gate: split it, don't raise the threshold. Clippy's
   `cognitive_complexity` (20) and `too_many_lines` (100) are on (`clippy.toml`); allow them
   only on a test made of one assertion per case, with a reason.

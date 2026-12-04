@@ -151,7 +151,7 @@ pub async fn cerebra_show(
     console: &mut Console,
 ) -> laravel::Result<u8> {
     if json {
-        console.line(format!("{:#}", json::registry()));
+        console.line(format!("{:#}", json::registry(config.root_dir())));
         return Ok(0);
     }
     let verbosity = if console.is_very_verbose() {

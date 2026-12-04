@@ -604,3 +604,140 @@ async fn install_reports_what_it_couldn_t_write(app: Application) {
         .assert_exit_code(1)
         .assert_error_output_contains("Cerebra's skill wasn't installed");
 }
+
+// ------------------------------------------------------------------ cerebra:run in every layout
+
+/// `cerebra:run` finds a target in a domain's subdirectory group by its kind and module path,
+/// whatever the layout settings say: they change where generators write, not what is registered
+/// (ADR 0013 D3).
+async fn runs_a_grouped_domain_action(app: &Application) {
+    let result = app
+        .command("cerebra:run")
+        .expects_choice(
+            "What do you want to run?",
+            "action:console::billing::actions::refunds::partial_refund".to_owned(),
+        )
+        .expects_question("email", "john@example.com")
+        .expects_password("card", "4111111111111111")
+        .expects_question("total", "42")
+        .expects_confirmation("Execute?", true)
+        .await;
+    result.assert_successful();
+    assert!(!format!("{}{}", result.output(), result.error_output()).contains("4111111111111111"));
+}
+
+#[laravel::test(app = with_domains)]
+async fn run_finds_targets_with_domains(app: Application) {
+    runs_a_grouped_domain_action(&app).await;
+}
+
+#[laravel::test(app = rooted)]
+async fn run_finds_targets_under_a_root(app: Application) {
+    runs_a_grouped_domain_action(&app).await;
+}
+
+#[laravel::test(app = with_suffix)]
+async fn run_finds_targets_with_suffixes(app: Application) {
+    runs_a_grouped_domain_action(&app).await;
+}
+
+// ------------------------------------------------------------------ cerebra:show in every layout
+
+fn show_app(envs: &'static [(&'static str, &'static str)]) -> Application {
+    console_app(a_crate(), envs)
+}
+
+fn domains_rooted() -> Application {
+    show_app(&[("CEREBRA_USE_DOMAINS", "true"), ("CEREBRA_ROOT", "logic")])
+}
+
+fn domains_renamed_root() -> Application {
+    show_app(&[("CEREBRA_USE_DOMAINS", "true"), ("CEREBRA_ROOT", "cerebra")])
+}
+
+fn domains_nested_root() -> Application {
+    show_app(&[("CEREBRA_USE_DOMAINS", "true"), ("CEREBRA_ROOT", "app/logic")])
+}
+
+fn domains_suffixed() -> Application {
+    show_app(&[("CEREBRA_USE_DOMAINS", "true"), ("CEREBRA_USE_SUFFIX", "true")])
+}
+
+fn domains_kind_root() -> Application {
+    show_app(&[("CEREBRA_USE_DOMAINS", "true"), ("CEREBRA_ROOT", "actions")])
+}
+
+fn domains_root_is_the_domain() -> Application {
+    show_app(&[("CEREBRA_USE_DOMAINS", "true"), ("CEREBRA_ROOT", "billing")])
+}
+
+/// The fixtures' domains (`console::billing::…`, `console::crm::…`) are found, grouped and
+/// filtered the same whatever the root and suffix settings, as long as the root isn't a module of
+/// the path: `--domain` keeps one domain, with its `refunds` group (ADR 0013 D3).
+async fn domains_are_grouped_and_filtered(app: &Application) {
+    let all = app.command("cerebra:show").await.output().to_owned();
+    assert!(all.contains("  BILLING") && all.contains("  CRM"), "{all}");
+    assert!(all.contains("\n\n  REFUNDS\n  └── ACTN  partial_refund"), "{all}");
+    let billing = app.command("cerebra:show --domain=billing").await.output().to_owned();
+    assert!(
+        billing.contains("PROC  Checkout") && !billing.contains("CRM"),
+        "{billing}"
+    );
+    let crm = app.command("cerebra:show --domain=crm").await.output().to_owned();
+    assert!(
+        crm.contains("QERY  find_customers") && !crm.contains("Checkout"),
+        "{crm}"
+    );
+    // PrinterTest "should filter by domain name case-insensitively".
+    let upper = app.command("cerebra:show --domain=CRM").await.output().to_owned();
+    assert_eq!(upper, crm);
+    let json: serde_json::Value = serde_json::from_str(app.command("cerebra:show --json").await.output()).unwrap();
+    let refund = json["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["name"] == "partial_refund")
+        .unwrap();
+    assert_eq!(refund["domain"], "billing");
+    assert_eq!(refund["group"], "refunds");
+    assert_eq!(refund["module"], "console::billing::actions::refunds");
+}
+
+#[laravel::test(app = domains_rooted)]
+async fn show_with_domains_under_a_root(app: Application) {
+    domains_are_grouped_and_filtered(&app).await;
+}
+
+#[laravel::test(app = domains_renamed_root)]
+async fn show_with_domains_under_a_renamed_root(app: Application) {
+    domains_are_grouped_and_filtered(&app).await;
+}
+
+#[laravel::test(app = domains_nested_root)]
+async fn show_with_domains_under_a_nested_root(app: Application) {
+    domains_are_grouped_and_filtered(&app).await;
+}
+
+#[laravel::test(app = domains_suffixed)]
+async fn show_with_domains_and_suffixes(app: Application) {
+    domains_are_grouped_and_filtered(&app).await;
+}
+
+/// `CEREBRA_ROOT` named like a kind directory: the kind directory is the last module of that
+/// name, so the domain before it is still found.
+#[laravel::test(app = domains_kind_root)]
+async fn show_with_a_root_named_like_a_kind(app: Application) {
+    domains_are_grouped_and_filtered(&app).await;
+}
+
+/// A root that is the module before the kind directory: that module is the root, not a domain,
+/// so its items have none.
+#[laravel::test(app = domains_root_is_the_domain)]
+async fn show_when_the_root_is_the_module_before_the_kind(app: Application) {
+    let all = app.command("cerebra:show").await.output().to_owned();
+    assert!(!all.contains("  BILLING"), "{all}");
+    assert!(all.contains("PROC  Checkout") && all.contains("  CRM"), "{all}");
+    let billing = app.command("cerebra:show --domain=billing").await;
+    billing.assert_successful();
+    assert!(!billing.output().contains("Checkout"), "{}", billing.output());
+}

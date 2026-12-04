@@ -52,15 +52,15 @@ pub struct CerebraConfig {
 
 impl CerebraConfig {
     /// The root directory under `src/`, or `None` for the flat layout (`root` is unset, `.` or
-    /// empty).
+    /// empty). Leading `./` and trailing `/.` mean nothing: `./logic` and `logic/.` are `logic`
+    /// (ADR 0013 D4).
     #[must_use]
     pub fn root_dir(&self) -> Option<&str> {
-        let root = self.root.as_deref()?.trim_matches('/');
-        if root.is_empty() || root == "." {
-            None
-        } else {
-            Some(root)
+        let mut root = self.root.as_deref()?.trim_matches('/');
+        while let Some(rest) = root.strip_prefix("./").or_else(|| root.strip_suffix("/.")) {
+            root = rest.trim_matches('/');
         }
+        (!root.is_empty() && root != ".").then_some(root)
     }
 }
 
@@ -84,7 +84,18 @@ mod tests {
     fn the_root_directory_or_the_flat_layout() {
         assert_eq!(with_root(Some("logic")).root_dir(), Some("logic"));
         assert_eq!(with_root(Some("/domain/")).root_dir(), Some("domain"));
-        for flat in [None, Some(""), Some("."), Some("/")] {
+        assert_eq!(with_root(Some("./logic")).root_dir(), Some("logic"));
+        assert_eq!(with_root(Some("logic/.")).root_dir(), Some("logic"));
+        assert_eq!(with_root(Some(".//app/logic/./")).root_dir(), Some("app/logic"));
+        for flat in [
+            None,
+            Some(""),
+            Some("."),
+            Some("/"),
+            Some("./"),
+            Some("/./."),
+            Some("././"),
+        ] {
             assert_eq!(with_root(flat).root_dir(), None, "{flat:?}");
         }
     }

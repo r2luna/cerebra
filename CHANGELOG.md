@@ -6,6 +6,30 @@ All notable changes to Cerebra are recorded here. The format follows
 
 ## [Unreleased]
 
+### Every configuration tested (ADR 0013)
+
+#### Added
+
+- `tests/matrix.rs`: every combination of `CEREBRA_ROOT` (unset, a root, the renamed `cerebra`
+  root), `CEREBRA_USE_DOMAINS` and `CEREBRA_USE_SUFFIX`, plus custom suffixes and a nested root,
+  generated into one crate and compiled with Cargo in CI (job `matrix`).
+- `cerebra:show --json` reports each item's `domain` and `group`, and the `module` of actions and
+  queries.
+
+#### Fixed
+
+- `cerebra:show` took a domain named `<root>_app` for the root under any root; only a root that
+  is renamed (`cerebra`, `laravel`, `serde`) is written as `<root>_app`.
+- `CEREBRA_ROOT=./logic` and `logic/.` are `logic` (`./logic` was refused).
+- A domain typed but empty in `snake_case`, such as `__`, is an invalid name, not a missing one.
+
+#### Changed
+
+- The generators refuse, saying what to write instead: Rust keywords (now every reserved one),
+  a leading digit, non-ASCII names, nested domains, a procedure named like a prelude item it
+  imports (`Procedure`, `Steps`, `Flow`, ..., which didn't compile), and a suffix setting that
+  can't end a Rust name.
+
 ### Security, data quality and AI tooling (ADR 0012)
 
 #### Security

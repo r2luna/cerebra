@@ -124,8 +124,17 @@ async fn traversal_names_are_refused(app: Application) {
 /// A domain with a path in it is refused, and so is one that is only dots.
 #[laravel::test(app = with_domains)]
 async fn traversal_domains_are_refused(app: Application) {
-    for domain in ["../outside", "/tmp", "a/../b", "billing/../../x", "'..\\\\x'", "./x"] {
+    for domain in ["../outside", "/tmp", "'..\\\\x'", "./x"] {
         refused(&app, &format!("make:action charge {domain}"), INVALID).await;
+    }
+    // Two names around the climb: a nested domain, refused as one (ADR 0013 D2).
+    for domain in ["a/../b", "billing/../../x"] {
+        refused(
+            &app,
+            &format!("make:action charge {domain}"),
+            "is a domain inside a domain",
+        )
+        .await;
     }
     for domain in ["..", "'.'", "'...'"] {
         refused(&app, &format!("make:action charge {domain}"), INVALID).await;

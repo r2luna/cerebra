@@ -83,6 +83,17 @@ jobs:
       - run: cargo build -p cerebra-demo-app --bins
       - run: cargo test -p cerebra-demo-app
 
+  # Every generator configuration compiles: the matrix crate of tests/matrix.rs is built with
+  # Cargo, offline, after the workspace's dependencies are fetched (ADR 0013 D1).
+  matrix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fetch
+      - run: cargo test -p cerebra --test matrix -- --include-ignored
+
   docs:
     runs-on: ubuntu-latest
     env:

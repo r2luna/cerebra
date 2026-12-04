@@ -5,6 +5,8 @@
       "name": "Checkout",
       "path": "console.checkout",
       "module": "console::billing::procedures",
+      "domain": "billing",
+      "group": null,
       "payload": "console::billing::payload::Order",
       "sensitive": [
         "card"
@@ -58,6 +60,8 @@
       "name": "Batch",
       "path": "console::billing::procedures::Batch",
       "module": "console::billing::procedures",
+      "domain": "billing",
+      "group": null,
       "payload": "console::billing::payload::Order",
       "sensitive": [
         "card"
@@ -101,6 +105,8 @@
       "name": "Receipt",
       "path": "console::billing::procedures::Receipt",
       "module": "console::billing::procedures",
+      "domain": "billing",
+      "group": null,
       "payload": "console::billing::payload::Order",
       "sensitive": [
         "card"
@@ -145,6 +151,9 @@
     {
       "name": "audit",
       "path": "console::audit",
+      "module": "console",
+      "domain": "",
+      "group": null,
       "payload": "console::billing::payload::Order",
       "sensitive": [
         "card"
@@ -179,6 +188,9 @@
     {
       "name": "charge_card",
       "path": "console::billing::actions::charge_card",
+      "module": "console::billing::actions",
+      "domain": "billing",
+      "group": null,
       "payload": "console::billing::payload::Order",
       "sensitive": [
         "card"
@@ -213,6 +225,9 @@
     {
       "name": "notify",
       "path": "console::billing::actions::notify",
+      "module": "console::billing::actions",
+      "domain": "billing",
+      "group": null,
       "payload": "console::billing::payload::Order",
       "sensitive": [
         "card"
@@ -251,6 +266,9 @@
     {
       "name": "partial_refund",
       "path": "console::billing::actions::refunds::partial_refund",
+      "module": "console::billing::actions::refunds",
+      "domain": "billing",
+      "group": "refunds",
       "payload": "console::billing::payload::Order",
       "sensitive": [
         "card"
@@ -287,12 +305,18 @@
     {
       "name": "revenue",
       "path": "console::billing::queries::revenue",
+      "module": "console::billing::queries",
+      "domain": "billing",
+      "group": null,
       "arguments": [],
       "output": "u32"
     },
     {
       "name": "find_customers",
       "path": "console::crm::queries::find_customers",
+      "module": "console::crm::queries",
+      "domain": "crm",
+      "group": null,
       "arguments": [
         {
           "name": "name",

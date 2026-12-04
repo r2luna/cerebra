@@ -159,6 +159,8 @@ new version.
     "name": "RegisterUser",                 // the struct
     "path": "users.register",               // the stable name: `name = ".."` or the module path
     "module": "app::procedures::register_user",
+    "domain": "",                           // the domain, "" for none
+    "group": null,                          // the subdirectory group, such as "refunds"
     "payload": "app::procedures::register_user::RegisterUserPayload",
     "sensitive": ["password"],              // `Payload::sensitive_keys`
     "fields": [{ "name": "email", "type": "String", "sensitive": false, "optional": false, "model": null }],
@@ -167,15 +169,18 @@ new version.
   }],
   "actions": [{
     "name": "send_welcome_email", "path": "app::actions::send_welcome_email",
+    "module": "app::actions", "domain": "", "group": null,
     "payload": "...", "sensitive": [], "fields": [], "conditional": false,
     "queued": { "job": "...", "connection": null, "queue": "emails" },   // null when not queued
     "services": ["Inject < Mailer >"]
   }],
-  "queries": [{ "name": "find_user", "path": "...", "arguments": [{ "name": "email", "type": "& str" }], "output": "..." }]
+  "queries": [{ "name": "find_user", "path": "...", "module": "...", "domain": "", "group": null, "arguments": [{ "name": "email", "type": "& str" }], "output": "..." }]
 }
 ```
 
 `kind` is `action`, `queued` or `procedure` (a nested procedure, named by its stable name).
+`domain` and `group` are what `cerebra:show` groups by, read from `module` under the running
+application's `CEREBRA_ROOT` (added within version 1, ADR 0013 D3).
 `fields` is `null` for a payload that doesn't describe its fields. Types are as written in the
 source, tokens separated by spaces.
 

@@ -37,6 +37,15 @@ impl Kind {
         }
     }
 
+    /// The variable that sets this kind's suffix.
+    const fn suffix_variable(self) -> &'static str {
+        match self {
+            Self::Procedure => "CEREBRA_PROCEDURE_SUFFIX",
+            Self::Action => "CEREBRA_ACTION_SUFFIX",
+            Self::Query => "CEREBRA_QUERY_SUFFIX",
+        }
+    }
+
     fn suffix(self, config: &CerebraConfig) -> &str {
         match self {
             Self::Procedure => &config.procedure_suffix,
@@ -69,8 +78,14 @@ pub(crate) struct Generated {
 /// Why a generation didn't run. Nothing was written.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MakeError {
-    /// The name isn't a Rust identifier once converted.
+    /// The name isn't a Rust identifier once converted; the message says why (ADR 0013 D2).
     InvalidName(String),
+    /// A procedure's struct would shadow a name of `cerebra::prelude`, which its file uses.
+    Shadows(String),
+    /// A domain inside a domain, such as `billing/invoices`: not supported (ADR 0013 D2).
+    NestedDomain(String),
+    /// A suffix setting that can't end a Rust name, such as `CEREBRA_ACTION_SUFFIX=Do-It!`.
+    Suffix { variable: &'static str, value: String },
     /// `CEREBRA_USE_DOMAINS` is on and no domain was given.
     MissingDomain,
     /// The file exists already.
@@ -97,7 +112,23 @@ pub(crate) enum MakeError {
 impl fmt::Display for MakeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidName(name) => write!(f, "`{name}` isn't a valid Rust name"),
+            Self::InvalidName(name) => write!(f, "`{name}` isn't a valid Rust name: {}", why_invalid(name)),
+            Self::Shadows(name) => write!(
+                f,
+                "a procedure named `{name}` would shadow `cerebra::prelude::{name}`, which its file uses: \
+                 choose another name, such as `{name}Procedure`"
+            ),
+            Self::NestedDomain(domain) => write!(
+                f,
+                "`{domain}` is a domain inside a domain, which isn't supported: `cerebra:show` groups by one \
+                 domain level. Use one name, such as `{}`, or set CEREBRA_ROOT to the outer domain",
+                snake(&domain.replace("::", "_").replace(['/', '\\', '.'], "_"))
+            ),
+            Self::Suffix { variable, value } => write!(
+                f,
+                "{variable} is `{value}`, which can't end a Rust name: use letters, digits and `_`, \
+                 such as `Action`"
+            ),
             Self::MissingDomain => f.write_str("a domain is required: CEREBRA_USE_DOMAINS is on"),
             Self::Exists(path) => write!(f, "{} already exists", path.display()),
             Self::NoCrateRoot => f.write_str("the crate has neither src/lib.rs nor src/main.rs"),
@@ -162,13 +193,18 @@ pub(crate) fn pascal(name: &str) -> String {
         .collect()
 }
 
+/// Rust's keywords, strict and reserved, in every edition the generated code can use: none can
+/// name a module, a file module or a function without `r#`, and `crate`, `self` and `super` not
+/// even with it, so the generators refuse them (ADR 0013 D2).
+const KEYWORDS: &[&str] = &[
+    "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
+    "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "macro", "match", "mod",
+    "move", "mut", "override", "priv", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true",
+    "try", "type", "typeof", "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
 /// Whether `name` is a plain Rust identifier that isn't a keyword.
 fn is_identifier(name: &str) -> bool {
-    const KEYWORDS: &[&str] = &[
-        "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn",
-        "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self",
-        "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "gen", "try",
-    ];
     let mut characters = name.chars();
     characters
         .next()
@@ -186,11 +222,61 @@ pub(crate) struct Names {
     pub(crate) payload: String,
 }
 
+/// Why `name` isn't a valid Rust name once written in `snake_case`, and what to do instead.
+fn why_invalid(name: &str) -> String {
+    let converted = snake(name);
+    if converted.is_empty() {
+        return "nothing of it is left in snake_case: use letters".to_owned();
+    }
+    if KEYWORDS.contains(&converted.as_str()) {
+        return format!(
+            "`{converted}` is a Rust keyword, which can't name a module or a function: choose another, such as \
+             `my_{converted}`"
+        );
+    }
+    if converted.starts_with(|first: char| first.is_ascii_digit()) {
+        return format!("a Rust name can't start with a digit: put a word first, such as `v{converted}`");
+    }
+    let bad = converted
+        .chars()
+        .find(|character| !(character.is_ascii_alphanumeric() || *character == '_'))
+        .unwrap_or('?');
+    if bad.is_ascii() {
+        format!("a Rust name can't hold `{bad}`: use letters, digits and `_`")
+    } else {
+        format!("it holds `{bad}`: generated names are ASCII (letters, digits and `_`), for every file system")
+    }
+}
+
+/// The names a procedure's struct can't take: those of `cerebra::prelude`, which its file
+/// imports with `use cerebra::prelude::*`, and `Serialize`, which it imports too.
+const SHADOWING: &[&str] = &[
+    "Flow",
+    "Payload",
+    "Procedure",
+    "Sensitive",
+    "SensitiveString",
+    "Serialize",
+    "Step",
+    "Steps",
+];
+
 /// The names for `name`, with the kind's suffix when `use_suffix` is on (Brain's
 /// `getNameInput`: not added twice).
 pub(crate) fn names(kind: Kind, name: &str, config: &CerebraConfig) -> Result<Names, MakeError> {
     let mut file = snake(name);
     let suffix = snake(kind.suffix(config));
+    if config.use_suffix
+        && !suffix.is_empty()
+        && !suffix
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    {
+        return Err(MakeError::Suffix {
+            variable: kind.suffix_variable(),
+            value: kind.suffix(config).to_owned(),
+        });
+    }
     if config.use_suffix && !suffix.is_empty() && file != suffix && !file.ends_with(&format!("_{suffix}")) {
         file = format!("{file}_{suffix}");
     }
@@ -201,6 +287,9 @@ pub(crate) fn names(kind: Kind, name: &str, config: &CerebraConfig) -> Result<Na
         Kind::Procedure => pascal(&file),
         Kind::Action | Kind::Query => file.clone(),
     };
+    if SHADOWING.contains(&item.as_str()) {
+        return Err(MakeError::Shadows(item));
+    }
     Ok(Names {
         payload: format!("{}Payload", pascal(&file)),
         file,
@@ -215,10 +304,18 @@ pub(crate) fn segments(kind: Kind, domain: Option<&str>, config: &CerebraConfig)
         .map(|root| root.split('/').filter(|part| !part.is_empty()).map(snake).collect())
         .unwrap_or_default();
     if config.use_domains {
-        let domain = domain.map(snake).filter(|domain| !domain.is_empty());
-        let Some(domain) = domain else {
+        if let Some(nested) = domain.filter(|domain| is_nested(domain)) {
+            return Err(MakeError::NestedDomain(nested.to_owned()));
+        }
+        // A blank domain is a missing one; one typed but empty in `snake_case`, such as `__`,
+        // is an invalid name.
+        let Some(typed) = domain.filter(|domain| !domain.trim().is_empty()) else {
             return Err(MakeError::MissingDomain);
         };
+        let domain = snake(typed);
+        if domain.is_empty() {
+            return Err(MakeError::InvalidName(typed.to_owned()));
+        }
         segments.push(domain);
     }
     segments.push(kind.directory().to_owned());
@@ -226,6 +323,17 @@ pub(crate) fn segments(kind: Kind, domain: Option<&str>, config: &CerebraConfig)
         return Err(MakeError::InvalidName(bad.clone()));
     }
     Ok(segments)
+}
+
+/// Whether `domain` names a domain inside a domain: two or more names joined by a path or module
+/// separator (`billing/invoices`, `billing::invoices`, `billing.invoices`). A path that climbs or
+/// starts at the root (`../x`, `/tmp`, `.`) isn't: it is an invalid name.
+fn is_nested(domain: &str) -> bool {
+    domain
+        .split(['/', '\\', ':', '.'])
+        .filter(|part| part.chars().any(char::is_alphanumeric))
+        .count()
+        > 1
 }
 
 /// The existing domains: the directories under the root that hold a `procedures`, `actions` or
@@ -268,7 +376,7 @@ fn render(stub: &str, replacements: &[(&str, &str)]) -> String {
 
 /// The modules at the crate root whose names the generated code imports: a module with one of
 /// these names at the root would shadow the crate in `src/lib.rs` (ADR 0007 D2).
-const CLASHING: &[&str] = &["cerebra", "laravel", "serde"];
+pub(crate) const CLASHING: &[&str] = &["cerebra", "laravel", "serde"];
 
 /// The segments, with a first one that would shadow a crate renamed to `<name>_app`, and the
 /// warning to show when it was.
@@ -699,6 +807,86 @@ mod tests {
         }
     }
 
+    /// Brain's `possibleDomains` in every layout (ADR 0013 D2): the directories under the root
+    /// (renamed or nested) that hold a kind directory, sorted; suffixes don't change them.
+    #[test]
+    fn existing_domains_are_offered_in_every_layout() {
+        for (root, directory) in [
+            (None, "src"),
+            (Some("logic"), "src/logic"),
+            (Some("cerebra"), "src/cerebra_app"),
+            (Some("app/logic"), "src/app/logic"),
+            (Some("./logic/"), "src/logic"),
+        ] {
+            for suffix in [false, true] {
+                let base = scratch("layout-domains");
+                for path in [
+                    "shipping/queries",
+                    "billing/actions",
+                    "billing/procedures",
+                    "notes",
+                    "plain/models",
+                ] {
+                    std::fs::create_dir_all(base.join(directory).join(path)).unwrap();
+                }
+                let config = CerebraConfig {
+                    root: root.map(ToOwned::to_owned),
+                    use_domains: true,
+                    use_suffix: suffix,
+                    ..config()
+                };
+                assert_eq!(domains(&base, &config), ["billing", "shipping"], "{root:?}");
+                std::fs::remove_dir_all(&base).unwrap();
+            }
+        }
+        let empty = scratch("layout-no-domains");
+        assert!(domains(&empty, &config()).is_empty(), "no src/ yet");
+        std::fs::remove_dir_all(&empty).unwrap();
+    }
+
+    /// Every refusal names what to write instead (ADR 0013 D2).
+    #[test]
+    fn refusals_say_what_to_write() {
+        let message = |error: MakeError| error.to_string();
+        assert!(message(MakeError::InvalidName("type".into())).ends_with("such as `my_type`"));
+        assert!(message(MakeError::InvalidName("2fa".into())).ends_with("such as `v2fa`"));
+        assert!(message(MakeError::InvalidName("a!b".into())).contains("can't hold `!`"));
+        assert!(message(MakeError::InvalidName("é".into())).contains("generated names are ASCII"));
+        assert!(message(MakeError::InvalidName("__".into())).contains("nothing of it is left"));
+        assert_eq!(
+            message(MakeError::Shadows("Steps".into())),
+            "a procedure named `Steps` would shadow `cerebra::prelude::Steps`, which its file uses: choose another \
+             name, such as `StepsProcedure`"
+        );
+        assert!(message(MakeError::NestedDomain("Billing::Invoices".into())).contains("such as `billing_invoices`"));
+        assert!(message(MakeError::NestedDomain("a/b.c\\d".into())).contains("such as `a_b_c_d`"));
+        assert_eq!(
+            message(MakeError::Suffix {
+                variable: "CEREBRA_QUERY_SUFFIX",
+                value: "Q!".into()
+            }),
+            "CEREBRA_QUERY_SUFFIX is `Q!`, which can't end a Rust name: use letters, digits and `_`, such as `Action`"
+        );
+        let mut config = config();
+        config.use_suffix = true;
+        for kind in [Kind::Procedure, Kind::Action, Kind::Query] {
+            config.procedure_suffix = "P!".into();
+            config.action_suffix = "A!".into();
+            config.query_suffix = "Q!".into();
+            assert!(matches!(names(kind, "x", &config), Err(MakeError::Suffix { .. })));
+        }
+        config.use_suffix = false;
+        assert!(
+            names(Kind::Action, "x", &config).is_ok(),
+            "an unused suffix isn't checked"
+        );
+        assert_eq!(
+            names(Kind::Procedure, "flow", &config),
+            Err(MakeError::Shadows("Flow".into()))
+        );
+        assert!(names(Kind::Action, "flow", &config).is_ok());
+    }
+
     #[test]
     fn errors_say_what_went_wrong() {
         assert_eq!(
@@ -709,7 +897,7 @@ mod tests {
         assert_eq!(io.to_string(), "disk full");
         assert_eq!(
             MakeError::InvalidName("1x".into()).to_string(),
-            "`1x` isn't a valid Rust name"
+            "`1x` isn't a valid Rust name: a Rust name can't start with a digit: put a word first, such as `v1x`"
         );
         assert_eq!(
             MakeError::Exists("src/a.rs".into()).to_string(),

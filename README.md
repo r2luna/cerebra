@@ -562,15 +562,21 @@ Cerebra reads these environment variables:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CEREBRA_ROOT` | unset | A directory under `src/` for the generators, such as `logic`; unset is the flat layout, `src/procedures/`, `src/actions/`, `src/queries/` |
-| `CEREBRA_USE_DOMAINS` | `false` | Group generated files by domain: `src/<domain>/procedures/` |
+| `CEREBRA_ROOT` | unset | A directory under `src/` for the generators, such as `logic` or `app/logic`; unset, empty or `.` is the flat layout, `src/procedures/`, `src/actions/`, `src/queries/` |
+| `CEREBRA_USE_DOMAINS` | `false` | Group generated files by domain: `src/[<root>/]<domain>/procedures/` |
 | `CEREBRA_USE_SUFFIX` | `false` | Add the type's suffix to generated names |
 | `CEREBRA_PROCEDURE_SUFFIX` | `Procedure` | The procedures' suffix |
 | `CEREBRA_ACTION_SUFFIX` | `Action` | The actions' suffix |
 | `CEREBRA_QUERY_SUFFIX` | `Query` | The queries' suffix |
 | `CEREBRA_LOG_ENABLED` | `false` | Log every lifecycle event |
 
-Change a setting in code in `src/app.rs`, after the provider has read it:
+The switches read `true`, `1`, `on`, `yes` and `false`, `0`, `off`, `no`, in any case; an empty
+value is unset, so the default. Any other value stops the application at startup, naming the
+variable. Every combination of these settings is generated and compiled in CI
+(`tests/matrix.rs`, ADR 0013).
+
+Change a setting in code in `src/app.rs`, after the provider has read it; code wins over the
+environment:
 
 ```rust
 use cerebra::{CerebraConfig, CerebraServiceProvider};
@@ -605,7 +611,13 @@ holds `RegisterUser`, `src/actions/create_user.rs` holds `create_user`.
   declaration never splits an item from its attributes. It refuses, saying why, only what it
   can't follow safely: a module declared twice under `#[cfg]`, a path set with `cfg_attr` or
   not written as a string literal, or a path that leaves the crate, symbolic links included.
-- **Prompts:** it asks for a missing name, and for a missing domain with `CEREBRA_USE_DOMAINS`.
+- **Prompts:** it asks for a missing name, and for a missing domain with `CEREBRA_USE_DOMAINS`,
+  offering the domains that exist.
+- **Names:** a name or domain in any style (`BillingOps`, `billingOps`, `billing-ops`,
+  `"billing ops"`) becomes `snake_case` (`billing_ops`). It refuses, saying what to write instead,
+  a Rust keyword (`type`, `self`), a leading digit, non-ASCII letters, a nested domain
+  (`billing/invoices`: set `CEREBRA_ROOT=billing` instead), a procedure named like a prelude item
+  it imports (`Procedure`, `Flow`, `Steps`), and a suffix setting that can't end a name.
 - **Safety:** it never overwrites a file. If anything fails, it leaves the crate as it was.
 - **`--test`** adds a test in `tests/`.
 - **Clashing roots:** a `CEREBRA_ROOT` named like a crate the generated code imports, such as

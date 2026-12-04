@@ -247,9 +247,13 @@ laravel cerebra:run [--rerun]                 # interactive: prompts, previews, 
 laravel cerebra:install                       # (re)install this skill and the AGENTS.md section
 ```
 
-Generators declare the modules for you and never overwrite. Layout follows `CEREBRA_ROOT`,
-`CEREBRA_USE_DOMAINS` (the domain is the second argument, `make:action charge billing`, or a
-prompt) and the `CEREBRA_*_SUFFIX` settings.
+Generators declare the modules for you and never overwrite. Layout follows `CEREBRA_ROOT`
+(`logic`, or nested `app/logic`), `CEREBRA_USE_DOMAINS` (the domain is the second argument,
+`make:action charge billing`, or a prompt offering the existing ones) and the
+`CEREBRA_*_SUFFIX` settings. Names in any style become `snake_case`. Refused, with what to write
+instead: Rust keywords, a leading digit, non-ASCII names, nested domains (`billing/invoices`:
+use `CEREBRA_ROOT=billing` and the domain `invoices`), and a procedure named `Procedure`,
+`Steps`, `Flow` or another prelude item.
 
 ## Testing
 

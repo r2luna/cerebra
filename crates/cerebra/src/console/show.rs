@@ -96,10 +96,14 @@ pub(crate) fn domain_of(module: &str, kind: ItemKind, root: Option<&str>) -> Str
     let Some(index) = kind_index(&segments, kind) else {
         return String::new();
     };
-    // The root, as the generators name its module: renamed `<name>_app` when it would shadow
-    // a crate (ADR 0007 D2).
+    // The root's last module, as the generators name it: a single root named like a crate the
+    // generated code imports is renamed `<name>_app` (ADR 0007 D2), and only that one. A domain
+    // `billing_app` under the root `billing` is a domain (ADR 0013 D3).
     let root_last = root.and_then(|root| root.rsplit('/').next()).unwrap_or_default();
-    let is_root = |segment: &str| segment == root_last || segment.strip_suffix("_app") == Some(root_last);
+    let renamed = root
+        .filter(|root| !root.contains('/') && super::make::CLASHING.contains(root))
+        .map(|root| format!("{root}_app"));
+    let is_root = |segment: &str| segment == root_last || renamed.as_deref() == Some(segment);
     match index.checked_sub(1).map(|before| (before, segments[before])) {
         Some((before, segment)) if before > 0 && !is_root(segment) => segment.to_owned(),
         _ => String::new(),
@@ -497,6 +501,62 @@ mod tests {
             domain_of("app::elsewhere::x", ItemKind::Action, Some("cerebra")),
             "",
             "outside the layout"
+        );
+    }
+
+    /// Every layout the generators write (ADR 0013 D3): the root unset, plain, renamed, nested and
+    /// named like a kind directory, with and without domains, for each kind; and a subdirectory
+    /// group in each.
+    #[test]
+    fn domains_and_groups_in_every_layout() {
+        let kinds = [
+            (ItemKind::Procedure, "procedures"),
+            (ItemKind::Action, "actions"),
+            (ItemKind::Query, "queries"),
+        ];
+        // (CEREBRA_ROOT, the modules the root becomes)
+        let roots: [(Option<&str>, &str); 6] = [
+            (None, ""),
+            (Some("logic"), "logic::"),
+            (Some("cerebra"), "cerebra_app::"),
+            (Some("app/logic"), "app::logic::"),
+            (Some("serde/logic"), "serde_app::logic::"),
+            (Some("actions"), "actions::"),
+        ];
+        for (root, prefix) in roots {
+            for (kind, directory) in kinds {
+                for domain in ["", "billing", "billing_app", "logic_ops"] {
+                    let domain_path = if domain.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{domain}::")
+                    };
+                    let module = format!("shop::{prefix}{domain_path}{directory}::item");
+                    assert_eq!(domain_of(&module, kind, root), domain, "{module} under {root:?}");
+                    let grouped = format!("shop::{prefix}{domain_path}{directory}::refunds::item");
+                    assert_eq!(domain_of(&grouped, kind, root), domain, "{grouped} under {root:?}");
+                    assert_eq!(
+                        group_of(&grouped, kind, "item").as_deref(),
+                        Some("refunds"),
+                        "{grouped}"
+                    );
+                    assert_eq!(group_of(&module, kind, "item"), None, "{module}");
+                }
+            }
+        }
+        // The renamed form counts as the root only for a root that is renamed: under the root
+        // `billing`, `billing_app` is a domain.
+        assert_eq!(
+            domain_of(
+                "shop::billing::billing_app::actions::x",
+                ItemKind::Action,
+                Some("billing")
+            ),
+            "billing_app"
+        );
+        assert_eq!(
+            domain_of("shop::billing_app::actions::x", ItemKind::Action, Some("billing")),
+            "billing_app"
         );
     }
 
