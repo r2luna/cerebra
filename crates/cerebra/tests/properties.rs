@@ -104,17 +104,18 @@ proptest! {
         };
         let account = account(&plain, &secrets);
         let renderings = [
-            format!("{secret:?}"),
-            serde_json::to_string(&secret).expect("a string serializes"),
-            secret.to_uppercase(),
-            secret.to_lowercase(),
-            secret.nfd().collect(),
-            secret.nfc().collect(),
+            (format!("{secret:?}"), true),
+            (serde_json::to_string(&secret).expect("a string serializes"), true),
+            (secret.to_uppercase(), false),
+            (secret.to_lowercase(), false),
+            (secret.nfd().collect(), false),
+            (secret.nfc().collect(), false),
         ];
-        for rendering in renderings {
-            let redacted = unmarked(&cerebra::redact(&format!("<{rendering}>"), &account));
-            let inner = rendering.trim_matches('"');
-            prop_assert!(inner.is_empty() || !redacted.contains(inner), "{rendering:?} survived in {redacted:?}");
+        for (rendering, quoted) in renderings {
+            // Use the separator excluded by the generator so the context cannot mimic a secret.
+            let redacted = unmarked(&cerebra::redact(&format!("\u{1}{rendering}\u{1}"), &account));
+            let content = if quoted { &rendering[1..rendering.len() - 1] } else { &rendering };
+            prop_assert!(!redacted.contains(content), "{rendering:?} survived in {redacted:?}");
         }
     }
 
