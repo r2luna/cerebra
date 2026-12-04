@@ -1,0 +1,49 @@
+@import 'tailwindcss';
+
+@source '../js';
+
+@source not '../../src';
+@source not '../../storage';
+@source not '../../target';
+
+@theme {
+    --font-sans:
+        'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+        'Segoe UI Symbol', 'Noto Color Emoji';
+    --font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
+}
+
+/* A post's body, rendered by resources/js/lib/markdown.tsx. */
+.markdown {
+    @apply space-y-4 text-lg leading-relaxed text-stone-800;
+}
+.markdown h2 {
+    @apply mt-8 font-serif text-3xl;
+}
+.markdown h3 {
+    @apply mt-6 text-xl font-semibold;
+}
+.markdown h4 {
+    @apply mt-4 font-semibold;
+}
+.markdown ul {
+    @apply ml-6 list-disc space-y-1;
+}
+.markdown ol {
+    @apply ml-6 list-decimal space-y-1;
+}
+.markdown blockquote {
+    @apply border-l-4 border-stone-300 pl-4 text-stone-600 italic;
+}
+.markdown pre {
+    @apply overflow-x-auto rounded bg-stone-900 p-4 text-sm text-stone-100;
+}
+.markdown code {
+    @apply rounded bg-stone-100 px-1 font-mono text-[0.9em];
+}
+.markdown pre code {
+    @apply bg-transparent p-0;
+}
+.markdown a {
+    @apply text-blue-700 underline;
+}

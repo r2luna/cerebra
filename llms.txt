@@ -31,6 +31,7 @@ The workspace has two crates: `cerebra` (runtime, provider, console commands) an
 
 - [demo-app](examples/demo-app): a Laravel Rust app using every Cerebra feature, with tests (procedures, a shared action, a queued action, a durable procedure, a query)
 - [Cerebra To-do](examples/cerebra-todo/README.md): a React and Inertia app showing procedures, queued jobs and durable retries in a live timeline
+- [Cerebra Blog](examples/cerebra-blog/README.md): a blog with an admin, organized in three Cerebra domains (`blog`, `publishing`, `identity`), with login and a sensitive password
 
 ## Optional
 
