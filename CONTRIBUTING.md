@@ -86,10 +86,13 @@ The README's and the migration guide's Rust examples are doctests: keep them com
 
 ## Releasing
 
-Only the maintainer releases. A release:
+Only the maintainer authorizes a release. `cerebra` and `cerebra-macros` opt in to crates.io
+in their manifests. The workspace default keeps other packages private.
 
-1. moves the `Unreleased` entry of the changelog to its version;
-1. sets `publish = true` in the workspace's `Cargo.toml` (it is `false`, so nothing is
-   published by accident);
-1. publishes `cerebra-macros`, then `cerebra`, with `--features sqlite` (Laravel Rust 0.1.4
-   needs a driver to build: `docs/upstream/laravel-rust-database-feature.md`).
+1. Set the workspace version and update the exact `cerebra-macros` dependency version to match.
+1. Move the `Unreleased` changes to the new version in `CHANGELOG.md` and run the verification gates.
+1. Check both packages together with `cargo package -p cerebra-macros -p cerebra --features cerebra/sqlite`.
+1. After `cargo login`, dry-run and publish `cerebra-macros`. Once its version appears in the
+   registry, dry-run and publish `cerebra` with `--features sqlite`. Laravel Rust 0.1.4 needs a
+   driver to build in isolation ([details](docs/upstream/laravel-rust-database-feature.md)).
+1. Tag the release commit with `v<version>` and publish the GitHub release with its changelog.

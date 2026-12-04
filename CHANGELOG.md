@@ -6,6 +6,17 @@ All notable changes to Cerebra are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-04
+
+First public release of Cerebra for Laravel Rust 0.1.4.
+
+### Examples
+
+- [Cerebra To-do](examples/cerebra-todo) shows live runs, cancellations, redacted payloads,
+  queued retries, and durable completion in an Inertia dashboard.
+- [Cerebra Blog](examples/cerebra-blog) shows domain-based procedures, signed subscriptions,
+  scheduled publishing, and a durable announcement that resumes from a failed batch.
+
 ### Every configuration tested (ADR 0013)
 
 #### Added
@@ -87,7 +98,7 @@ All notable changes to Cerebra are recorded here. The format follows
   `cerebra:show --procedures` lists procedures, labelled `PROC` (Brain's label for its
   processes); the suffix setting is `CEREBRA_PROCEDURE_SUFFIX`, `Procedure` by default; and
   `cerebra:run`'s history records procedure runs as `procedure:<path>`.
-- No aliases: Cerebra is unpublished.
+- The first public API uses the procedure names throughout.
 
 ### v2, batch 3: durable runs and payloads (ADR 0010)
 
@@ -171,9 +182,9 @@ All notable changes to Cerebra are recorded here. The format follows
 - `tries` and `max_errors` on a queued action are checked by Cerebra (a whole number of at
   least 1), so the error points at the value.
 
-### 0.1.0
+### Core library
 
-The first release: Brain's model, ported to Laravel Rust 0.1.4.
+Brain's model, ported to Laravel Rust 0.1.4.
 
 #### Added
 
@@ -221,4 +232,5 @@ The first release: Brain's model, ported to Laravel Rust 0.1.4.
   - [Coming from Brain](docs/coming-from-brain.md), a migration guide;
   - `examples/demo-app`, an application that uses Cerebra end to end.
 
-[Unreleased]: https://github.com/r2luna/cerebra
+[Unreleased]: https://github.com/r2luna/cerebra/compare/v0.1.0...master
+[0.1.0]: https://github.com/r2luna/cerebra/releases/tag/v0.1.0
