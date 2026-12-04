@@ -9,8 +9,7 @@ It is the Rust port of [Brain](https://github.com/r2luna/brain), the Laravel pac
 know Brain, read [Coming from Brain](docs/coming-from-brain.md) first.
 
 > [!NOTE]
-> Cerebra 0.1 targets **Laravel Rust 0.1.4**, which is beta, and pins it exactly. It isn't
-> published yet.
+> Cerebra 0.1 targets **Laravel Rust 0.1.4**, which is beta, and pins it exactly.
 
 ## Features
 

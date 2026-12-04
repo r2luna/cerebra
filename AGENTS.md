@@ -163,7 +163,8 @@ The Rust toolchain version comes from `mise.toml`. Tests use in-memory SQLite
   compiling, and keep them free of hidden `#` lines: GitHub and crates.io show those.
 - `cerebra` alone needs a driver feature to build (`--features sqlite`), since Laravel Rust
   0.1.4 doesn't build with only `database` (`docs/upstream/laravel-rust-database-feature.md`).
-- Nothing is published: the workspace keeps `publish = false` (CONTRIBUTING.md, "Releasing").
+- Only `cerebra` and `cerebra-macros` opt in to crates.io. The workspace default keeps other
+  packages private (CONTRIBUTING.md, "Releasing").
 
 Read the real docs instead of guessing. The version-matched Markdown guides ship inside the
 crate: `$(ls -d ~/.cargo/registry/src/*/laravel-rust-0.1.4)/docs/`. They're also online at

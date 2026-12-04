@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
 
 permissions:
@@ -105,8 +105,7 @@ jobs:
       # As docs.rs builds it: `[package.metadata.docs.rs]` enables the `sqlite` feature.
       - run: cargo doc --no-deps -p cerebra-macros -p cerebra --features cerebra/sqlite
 
-  # The packages build on their own, as `cargo publish` verifies them. Nothing is published:
-  # `publish = false` until the maintainer releases (CONTRIBUTING.md).
+  # Build both packaged crates against a local registry, without uploading them.
   package:
     runs-on: ubuntu-latest
     steps:
@@ -120,7 +119,7 @@ jobs:
             grep -qx LICENSE.md "/tmp/$crate.list"
             cmp LICENSE.md "crates/$crate/LICENSE.md"
           done
-      - run: cargo check -p cerebra --features sqlite
+      - run: cargo package -p cerebra-macros -p cerebra --features cerebra/sqlite
 
   typos:
     runs-on: ubuntu-latest
@@ -146,18 +145,21 @@ jobs:
   fuzz:
     runs-on: ubuntu-latest
     continue-on-error: true
+    env:
+      # The prebuilt cargo-fuzz can default to musl, which cannot use AddressSanitizer here.
+      FUZZ_TRIPLE: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
-      - run: cargo +nightly fuzz build
+      - run: cargo +nightly fuzz build --target "$FUZZ_TRIPLE"
       - name: Run each target briefly
         # The `envelope` target keeps its application in a static: no leak to report.
         env:
           ASAN_OPTIONS: detect_leaks=0
         run: |
           for target in envelope run_input modules generator_names; do
-            cargo +nightly fuzz run "$target" -- -max_total_time=20
+            cargo +nightly fuzz run --target "$FUZZ_TRIPLE" "$target" -- -max_total_time=20
           done

@@ -2,7 +2,7 @@
 
 > Cerebra organizes the business logic of a Laravel Rust (0.1.4) application into procedures, actions and queries: typed payloads, steps that run in one database transaction, lifecycle events, typed sensitive data that is redacted in logs and encrypted at rest, queued actions, and durable procedures that run on Laravel Rust's durable workflows. It is the Rust port of the PHP Laravel package Brain; Brain's workflows are Cerebra's procedures, and "workflow" means only Laravel Rust's durable workflow.
 
-The workspace has two crates: `cerebra` (runtime, provider, console commands) and `cerebra-macros` (re-exported as `#[cerebra::action]`, `#[cerebra::procedure]`, `#[cerebra::query]` and `#[derive(cerebra::Payload)]`). Nothing is published yet. In a running app, `laravel cerebra:show --json` prints the registry of procedures, actions and queries (`"schema": "cerebra.registry/1"`), and `laravel cerebra:install` gives the app's agents the skill below in `.agents/skills/cerebra/`.
+The workspace has two crates: `cerebra` (runtime, provider, console commands) and `cerebra-macros` (re-exported as `#[cerebra::action]`, `#[cerebra::procedure]`, `#[cerebra::query]` and `#[derive(cerebra::Payload)]`). In a running app, `laravel cerebra:show --json` prints the registry of procedures, actions and queries (`"schema": "cerebra.registry/1"`), and `laravel cerebra:install` gives the app's agents the skill below in `.agents/skills/cerebra/`.
 
 ## Docs
 
