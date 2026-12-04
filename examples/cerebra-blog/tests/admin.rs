@@ -3,12 +3,12 @@
 
 mod support;
 
-use laravel::queue;
 use laravel::testing::prelude::*;
+use laravel::workflow;
 
+use app::audience::procedures::announce_new_post::AnnounceNewPostWorkflow;
 use app::identity::FAILED;
 use app::models::{Post, User};
-use app::publishing::actions::notify_subscribers::notify_subscribers;
 
 // ------------------------------------------------------------------ access
 
@@ -126,13 +126,13 @@ async fn posts_go_through_their_whole_life(app: Application) -> laravel::Result<
     );
     assert_eq!(post.slug, "my-first-post-edited");
 
-    // Publish: public now, and the subscribers' notification is queued.
-    let queue = queue::fake();
+    // Publish: public now, and the announcement to the subscribers is started.
+    let workflows = workflow::fake();
     app.post(format!("/admin/posts/{}/publication", post.id))
         .acting_as(&admin)
         .await
         .assert_redirect_to("/admin/posts");
-    queue.assert_pushed_times::<notify_subscribers::Job>(1);
+    workflows.assert_started_times::<AnnounceNewPostWorkflow>(1);
     app.get("/posts/my-first-post-edited").await.assert_ok();
 
     // Unpublish: a draft again.
@@ -141,7 +141,7 @@ async fn posts_go_through_their_whole_life(app: Application) -> laravel::Result<
         .await
         .assert_redirect_to("/admin/posts");
     app.get("/posts/my-first-post-edited").await.assert_not_found();
-    queue.assert_pushed_times::<notify_subscribers::Job>(1);
+    workflows.assert_started_times::<AnnounceNewPostWorkflow>(1);
 
     // Delete.
     app.delete(format!("/admin/posts/{}", post.id))

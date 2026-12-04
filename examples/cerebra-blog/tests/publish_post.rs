@@ -1,10 +1,10 @@
 //! Tests of the `PublishPost` procedure.
 
-use laravel::queue;
 use laravel::testing::prelude::*;
+use laravel::workflow;
 
+use app::audience::procedures::announce_new_post::AnnounceNewPostWorkflow;
 use app::models::Post;
-use app::publishing::actions::notify_subscribers::notify_subscribers;
 use app::publishing::procedures::create_post::{CreatePost, CreatePostPayload};
 use app::publishing::procedures::publish_post;
 
@@ -18,10 +18,10 @@ async fn draft() -> laravel::Result<i64> {
     Ok(created.post_id.expect("inserted"))
 }
 
-/// Publishing sets `published_at` and queues the subscribers' notification.
+/// Publishing sets `published_at` and starts the announcement to the subscribers.
 #[laravel::test(app = ::app::testing::create)]
 async fn publish_post_runs(_app: Application) -> laravel::Result<()> {
-    let queue = queue::fake();
+    let workflows = workflow::fake();
     let id = draft().await?;
     let payload = publish_post::PublishPost::run(publish_post::PublishPostPayload {
         post_id: Some(id),
@@ -31,7 +31,8 @@ async fn publish_post_runs(_app: Application) -> laravel::Result<()> {
 
     assert!(Post::find_or_fail(id).await?.is_published());
     assert_eq!(payload.slug.as_deref(), Some("to-publish"));
-    queue.assert_pushed_times::<notify_subscribers::Job>(1);
+    workflows.assert_started_times::<AnnounceNewPostWorkflow>(1);
+    assert!(payload.announcement_id.is_some());
     Ok(())
 }
 

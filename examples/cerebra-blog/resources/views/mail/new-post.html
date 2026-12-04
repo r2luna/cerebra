@@ -1,0 +1,12 @@
+{% extends "mail.base" %}
+{% import "laravel::mail.components" as mail %}
+
+{% block content %}
+    <h1>{{ title }}</h1>
+
+    {% call mail.panel() %}
+        {{ excerpt }}
+    {% endcall %}
+
+    {{ mail.button("Read the post", url) }}
+{% endblock %}

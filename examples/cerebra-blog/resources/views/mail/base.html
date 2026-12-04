@@ -1,0 +1,9 @@
+{% extends "laravel::mail.message" %}
+{% import "laravel::mail.components" as mail %}
+
+{% block footer %}
+    {% call mail.footer() %}
+        You get this email because you subscribed to {{ app_name }}.
+        <a href="{{ unsubscribe_url }}">Unsubscribe</a> in one click.
+    {% endcall %}
+{% endblock %}

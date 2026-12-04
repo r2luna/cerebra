@@ -1,5 +1,11 @@
 pub mod admin_posts;
+pub mod admin_subscribers;
+pub mod announcements;
 pub mod architecture;
 pub mod blog;
+pub mod confirmations;
+pub mod outbox;
 pub mod publications;
 pub mod sessions;
+pub mod subscriptions;
+pub mod unsubscriptions;

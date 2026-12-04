@@ -9,7 +9,7 @@ interface Step {
 
 interface Domain {
     name: string;
-    procedures: { name: string; module: string; steps: Step[] }[];
+    procedures: { name: string; module: string; durable: boolean; steps: Step[] }[];
     actions: { name: string; module: string; queued: boolean }[];
     queries: { name: string; module: string; queued: boolean }[];
 }
@@ -18,6 +18,7 @@ const purpose: Record<string, string> = {
     blog: 'What the public reads: queries only, published posts only.',
     publishing: "The admin's post CRUD: procedures, each a transaction of actions.",
     identity: "The admin's login: a password that is never shown or stored.",
+    audience: 'Subscribers: signed links with hashed tokens, and the durable announcement of each new post.',
 };
 
 /** The application's Cerebra domains, from its registry: what `cerebra:show` prints. */
@@ -29,7 +30,7 @@ export default function Architecture({ domains }: { domains: Domain[] }) {
                 Every procedure, action and query of this blog, grouped by its Cerebra domain: the directory it lives in
                 under <code>src/</code>. This is the data <code>cerebra:show --json</code> prints.
             </p>
-            <div className="grid gap-6 md:grid-cols-3">
+            <div className="grid gap-6 md:grid-cols-2">
                 {domains
                     .filter((domain) => domain.name !== '')
                     .map((domain) => (
@@ -38,11 +39,24 @@ export default function Architecture({ domains }: { domains: Domain[] }) {
                             <p className="mb-4 text-sm text-stone-500">{purpose[domain.name]}</p>
                             {domain.procedures.map((procedure) => (
                                 <div key={procedure.name} className="mb-4">
-                                    <div className="text-sm font-semibold text-blue-700">{procedure.name}</div>
+                                    <div className="text-sm font-semibold text-blue-700">
+                                        {procedure.name}
+                                        {procedure.durable && (
+                                            <span
+                                                title="Runs on a Laravel durable workflow: each step is recorded, and a failed run resumes from its failed step."
+                                                className="ml-2 rounded bg-violet-100 px-1.5 text-xs font-normal text-violet-800"
+                                            >
+                                                durable
+                                            </span>
+                                        )}
+                                    </div>
                                     <ol className="mt-1 ml-4 list-decimal text-sm text-stone-700">
                                         {procedure.steps.map((step) => (
                                             <li key={step.name}>
                                                 {step.name}
+                                                {step.conditional && (
+                                                    <span className="ml-2 text-xs text-stone-400">if needed</span>
+                                                )}
                                                 {step.kind === 'queued' && (
                                                     <span className="ml-2 rounded bg-amber-100 px-1.5 text-xs text-amber-800">
                                                         queued

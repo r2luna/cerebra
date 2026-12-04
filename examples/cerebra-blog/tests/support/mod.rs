@@ -36,3 +36,25 @@ pub async fn draft(title: &str, slug: &str) -> laravel::Result<Post> {
 pub async fn scheduled(title: &str, slug: &str) -> laravel::Result<Post> {
     post(title, slug, Some(laravel::now().timestamp() + 24.hours())).await
 }
+
+/// A subscriber in `status`, made directly: `pending`, `confirmed` or `unsubscribed`.
+pub async fn subscriber(email: &str, status: &str) -> laravel::Result<app::models::Subscriber> {
+    let now = laravel::now().timestamp();
+    create!(app::models::Subscriber {
+        email: email,
+        status: status,
+        confirm_token_hash: None::<String>,
+        confirm_expires_at: None::<Timestamp>,
+        confirmed_at: (status == "confirmed").then_some(now),
+        unsubscribed_at: (status == "unsubscribed").then_some(now),
+    })
+    .await
+}
+
+/// The path and query of `url`, which the test client takes.
+pub fn local(url: &str) -> String {
+    let start = url.find("://").map_or(0, |scheme| {
+        url[scheme + 3..].find('/').map_or(url.len(), |path| scheme + 3 + path)
+    });
+    url[start..].to_owned()
+}

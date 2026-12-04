@@ -1,0 +1,14 @@
+{% extends "mail.base" %}
+{% import "laravel::mail.components" as mail %}
+
+{% block content %}
+    <h1>Confirm your subscription</h1>
+    <p>
+        Someone, hopefully you, asked to get an email from {{ app_name }} whenever a new post is
+        published. Confirm with the button below. The link works for {{ hours }} hours.
+    </p>
+
+    {{ mail.button("Confirm my subscription", confirm_url) }}
+
+    <p>If it wasn't you, ignore this email: nothing is sent until you confirm.</p>
+{% endblock %}

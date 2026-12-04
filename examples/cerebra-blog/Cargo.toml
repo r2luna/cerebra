@@ -18,11 +18,13 @@ cerebra = { path = "../../crates/cerebra" }
 mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]
+tempfile = "3"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.

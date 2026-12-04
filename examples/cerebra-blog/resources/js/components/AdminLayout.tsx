@@ -24,6 +24,9 @@ export default function AdminLayout({ title, children }: { title: string; childr
                             {page.props.name}
                         </Link>
                         {link('/admin/posts', 'Posts')}
+                        {link('/admin/subscribers', 'Subscribers')}
+                        {link('/admin/outbox', 'Outbox')}
+                        {link('/admin/announcements', 'Announcements')}
                         {link('/admin/architecture', 'Architecture')}
                     </div>
                     <div className="flex items-center gap-3 text-sm text-stone-500">

@@ -21,6 +21,8 @@ pub struct Domain {
 pub struct Procedure {
     pub name: String,
     pub module: String,
+    /// A durable procedure runs on a Laravel workflow, one recorded step per action.
+    pub durable: bool,
     pub steps: Vec<Step>,
 }
 
@@ -60,11 +62,30 @@ fn module_of(path: &str) -> &str {
     path.rsplit_once("::").map_or("", |(module, _)| module)
 }
 
+/// Each step's short name, the same action further down written `name#2`, `name#3`, …, as a
+/// durable procedure names its steps.
+fn numbered(steps: Vec<registry::StepInfo>) -> Vec<(String, registry::StepInfo)> {
+    let mut seen: BTreeMap<&'static str, usize> = BTreeMap::new();
+    steps
+        .into_iter()
+        .map(|step| {
+            let count = seen.entry(step.name).or_default();
+            *count += 1;
+            let name = match *count {
+                1 => last(step.name).to_owned(),
+                n => format!("{}#{n}", last(step.name)),
+            };
+            (name, step)
+        })
+        .collect()
+}
+
 fn last(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path)
 }
 
-/// Every domain of the registry, sorted by name, with items outside any domain under `""`.
+/// Every domain of the registry, and each one's items, sorted by name, with items outside any
+/// domain under `""`.
 #[must_use]
 pub fn domains() -> Vec<Domain> {
     let mut grouped: BTreeMap<String, Domain> = BTreeMap::new();
@@ -80,10 +101,11 @@ pub fn domains() -> Vec<Domain> {
             .push(Procedure {
                 name: procedure.name.to_owned(),
                 module: procedure.module.to_owned(),
-                steps: (procedure.steps)()
+                durable: procedure.durable,
+                steps: numbered((procedure.steps)())
                     .into_iter()
-                    .map(|step| Step {
-                        name: last(step.name).to_owned(),
+                    .map(|(name, step)| Step {
+                        name,
                         kind: match step.kind {
                             StepKind::Action => "action",
                             StepKind::Queued => "queued",
@@ -126,5 +148,11 @@ pub fn domains() -> Vec<Domain> {
                 queued: false,
             });
     }
-    grouped.into_values().collect()
+    let mut domains: Vec<Domain> = grouped.into_values().collect();
+    for domain in &mut domains {
+        domain.procedures.sort_by(|a, b| a.name.cmp(&b.name));
+        domain.actions.sort_by(|a, b| a.name.cmp(&b.name));
+        domain.queries.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    domains
 }
