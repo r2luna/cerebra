@@ -9,11 +9,10 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-# A placeholder: the repository isn't public yet.
 repository = "https://github.com/r2luna/cerebra"
 homepage = "https://github.com/r2luna/cerebra"
 authors = ["Rafael Lunardelli"]
-# Nothing is published until the maintainer releases it: flip this to `true` then (CONTRIBUTING.md).
+# Release crates opt in explicitly (CONTRIBUTING.md).
 publish = false
 
 [workspace.dependencies]
